@@ -2,7 +2,7 @@
 <html>
 
 <head>
-    <title>{{ shop.shop_name if shop else "Buddy" }}</title>
+    <title>{{ shop.shop_name }}</title>
 
     <link
         rel="stylesheet"
@@ -15,19 +15,14 @@
 
     <nav class="navbar">
 
-        <a class="brand" href="/">
-            {{ shop.shop_name if shop else "BUDDY" }}
+        <a class="brand" href="{{ customer_urls.home }}">
+            {{ shop.shop_name }}
         </a>
 
         <div class="nav-links">
 
-            {% if shop %}
-                <a href="/shop/{{ shop.subdomain }}/menu">Menu</a>
-            {% else %}
-                <a href="/menu">Menu</a>
-            {% endif %}
-
-            <a href="/cart">Cart</a>
+            <a href="{{ customer_urls.menu }}">Menu</a>
+            <a href="{{ customer_urls.cart }}">Cart</a>
             <a href="/dashboard">Dashboard</a>
             <a href="/orders">Orders</a>
             <a href="/search-order">Search Orders</a>
@@ -38,7 +33,7 @@
     </nav>
 
     <h1>
-        Welcome to {{ shop.shop_name if shop else "Buddy" }}!
+        Welcome to {{ shop.shop_name }}!
     </h1>
 
     <h2>What would you like?</h2>
@@ -63,37 +58,21 @@
 
     <div class="category-grid">
 
-        {% if shop %}
+        <a
+            href="{{ customer_urls.menu }}?category=Chicken"
+            class="category-card"
+        >
+            <h2>Chicken</h2>
+            <p>View Chicken Products</p>
+        </a>
 
-            <a
-                href="/shop/{{ shop.subdomain }}/menu?category=Chicken"
-                class="category-card"
-            >
-                <h2>Chicken</h2>
-                <p>View Chicken Products</p>
-            </a>
-
-            <a
-                href="/shop/{{ shop.subdomain }}/menu?category=Mutton"
-                class="category-card"
-            >
-                <h2>Mutton</h2>
-                <p>View Mutton Products</p>
-            </a>
-
-        {% else %}
-
-            <a href="/menu?category=Chicken" class="category-card">
-                <h2>Chicken</h2>
-                <p>View Chicken Products</p>
-            </a>
-
-            <a href="/menu?category=Mutton" class="category-card">
-                <h2>Mutton</h2>
-                <p>View Mutton Products</p>
-            </a>
-
-        {% endif %}
+        <a
+            href="{{ customer_urls.menu }}?category=Mutton"
+            class="category-card"
+        >
+            <h2>Mutton</h2>
+            <p>View Mutton Products</p>
+        </a>
 
     </div>
 

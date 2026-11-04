@@ -9,16 +9,20 @@
 
 <nav class="navbar">
 
-        <a class="brand" href="/">BUDDY</a>
+        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
 
         <div class="nav-links">
 
-            <a href="/">Home</a>
-            <a href="/menu">Menu</a>
-            <a href="/cart">Cart</a>
+            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
+            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
+            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
             <a href="/dashboard">Dashboard</a>
             <a href="/orders">Orders</a>
             <a href="/search-order">Search Orders</a>
+            <form method="POST" action="{{ url_for('logout') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit">Logout</button>
+            </form>
 
         </div>
 
@@ -37,38 +41,44 @@
                 <div class="current-order-card">
 
                     <div class="order-header">
-                        <strong>#{{ order["order_id"] }}</strong>
-                        <span>{{ order["status"] }}</span>
+                        <strong>#{{ order.order_number }}</strong>
+                        <span>{{ order.status }}</span>
                     </div>
 
                     <div class="customer-name">
-                        {{ order["customer"]["name"] }}
+                        {{ order.customer.name }}
                     </div>
 
                     <div class="order-items">
 
-                        {% for item in order["items"] %}
+                        {% for item in order.items %}
                             <div>
-                                {{ item["product"] }} — {{ item["quantity_grams"] }}g
+                                {{ item.product.name }} — {{ item.quantity_grams }}g
                             </div>
                         {% endfor %}
 
                     </div>
 
                     <div class="order-total">
-                        ₹{{ order["total"] }}
+                        ₹{{ order.total }}
                     </div>
 
                     <div class="order-actions">
 
-                        {% for next_status in allowed_transitions.get(order["status"], []) %}
+                        {% for next_status in allowed_transitions.get(order.status, []) %}
 
                             <form method="POST" action="/update-status">
 
                                 <input
                                     type="hidden"
-                                    name="order_id"
-                                    value="{{ order['order_id'] }}"
+                                    name="csrf_token"
+                                    value="{{ csrf_token }}"
+                                >
+
+                                <input
+                                    type="hidden"
+                                    name="order_number"
+                                    value="{{ order.order_number }}"
                                 >
 
                                 <input

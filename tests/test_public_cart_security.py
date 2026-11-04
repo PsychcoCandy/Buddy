@@ -1,0 +1,277 @@
+from datetime import datetime
+from decimal import Decimal
+import re
+
+import pytest
+
+from database import Order, Product, Shop, db
+
+
+def public_post(client, path, token, data=None, base_url=None):
+    form_data = {"csrf_token": token}
+    if data:
+        form_data.update(data)
+    return client.post(path, data=form_data, base_url=base_url)
+
+
+def add_second_shop(app):
+    with app.app_context():
+        shop = Shop(
+            name="Beta Meats",
+            subdomain="beta",
+            active=True,
+            created_at=datetime.now()
+        )
+        db.session.add(shop)
+        db.session.flush()
+        product = Product(
+            shop_id=shop.id,
+            name="Beta Chicken",
+            category="Chicken",
+            price=Decimal("300.00"),
+            active=True,
+            created_at=datetime.now()
+        )
+        db.session.add(product)
+        db.session.commit()
+        return shop.id, product.id
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "base_url"),
+    [
+        ("/shop/alpha/add-to-cart", {"product_id": "1", "quantity": "500"}, None),
+        ("/add-to-cart", {"product_id": "1", "quantity": "500"}, "https://alpha.example.test"),
+        ("/shop/alpha/update-cart", {"product_id": "1", "quantity": "500"}, None),
+        ("/update-cart", {"product_id": "1", "quantity": "500"}, "https://alpha.example.test"),
+        ("/shop/alpha/remove-from-cart", {"product_id": "1"}, None),
+        ("/remove-from-cart", {"product_id": "1"}, "https://alpha.example.test"),
+        ("/shop/alpha/place-order", {"name": "Test Customer", "phone": "9876543210"}, None),
+        ("/place-order", {"name": "Test Customer", "phone": "9876543210"}, "https://alpha.example.test"),
+    ]
+)
+def test_public_state_changing_routes_reject_missing_or_invalid_csrf(
+    client, path, data, base_url
+):
+    missing = client.post(path, data=data, base_url=base_url)
+    invalid = client.post(
+        path,
+        data={**data, "csrf_token": "invalid"},
+        base_url=base_url
+    )
+
+    assert missing.status_code == 400
+    assert invalid.status_code == 400
+    assert missing.data == b"Bad request."
+    assert invalid.data == b"Bad request."
+
+
+def test_public_cart_mutations_accept_valid_csrf_and_ignore_client_price(
+    app, client, public_csrf_token, shop_ids
+):
+    shop_id, product_id = shop_ids
+
+    added = public_post(
+        client,
+        "/shop/alpha/add-to-cart",
+        public_csrf_token,
+        {
+            "product_id": str(product_id),
+            "quantity": "500",
+            "price": "0.01",
+            "total": "0.01"
+        }
+    )
+    assert added.status_code == 302
+    with client.session_transaction() as session:
+        assert session["cart"] == [{
+            "shop_id": shop_id,
+            "product_id": product_id,
+            "quantity": 500
+        }]
+
+    updated = public_post(
+        client,
+        "/shop/alpha/update-cart",
+        public_csrf_token,
+        {"product_id": str(product_id), "quantity": "1000", "price": "0.01"}
+    )
+    assert updated.status_code == 302
+
+    with app.app_context():
+        product = db.session.get(Product, product_id)
+        assert product.price == Decimal("240.00")
+
+    removed = public_post(
+        client,
+        "/shop/alpha/remove-from-cart",
+        public_csrf_token,
+        {"product_id": str(product_id), "total": "0.01"}
+    )
+    assert removed.status_code == 302
+    with client.session_transaction() as session:
+        assert session["cart"] == []
+
+
+def test_host_based_storefront_form_uses_a_valid_public_csrf_token(
+    client, shop_ids
+):
+    _, product_id = shop_ids
+    menu = client.get("/menu", base_url="https://alpha.example.test")
+    token_match = re.search(
+        br'name="csrf_token"\s+value="([^"]+)"',
+        menu.data
+    )
+
+    assert menu.status_code == 200
+    assert token_match is not None
+    response = client.post(
+        "/add-to-cart",
+        base_url="https://alpha.example.test",
+        data={
+            "csrf_token": token_match.group(1).decode(),
+            "product_id": str(product_id),
+            "quantity": "500"
+        }
+    )
+    assert response.status_code == 302
+
+
+@pytest.mark.parametrize("quantity", ["0", "-1", "1.5", "abc", "100001"])
+def test_invalid_or_excessive_quantities_are_rejected(
+    client, public_csrf_token, shop_ids, quantity
+):
+    _, product_id = shop_ids
+    response = public_post(
+        client,
+        "/shop/alpha/add-to-cart",
+        public_csrf_token,
+        {"product_id": str(product_id), "quantity": quantity}
+    )
+
+    assert response.status_code == 400
+    assert response.data == b"Invalid quantity."
+
+
+@pytest.mark.parametrize("quantity", ["0", "-1", "1.5", "abc", "100001"])
+def test_invalid_or_excessive_cart_updates_are_rejected(
+    client, public_csrf_token, set_cart, shop_ids, quantity
+):
+    shop_id, product_id = shop_ids
+    set_cart(shop_id, product_id)
+
+    response = public_post(
+        client,
+        "/shop/alpha/update-cart",
+        public_csrf_token,
+        {"product_id": str(product_id), "quantity": quantity}
+    )
+
+    assert response.status_code == 400
+    assert response.data == b"Invalid quantity."
+    with client.session_transaction() as session:
+        assert session["cart"][0]["quantity"] == 500
+
+
+@pytest.mark.parametrize("product_id", ["0", "-1", "1.5", "abc", "999999"])
+def test_invalid_or_unavailable_product_ids_are_rejected(
+    client, public_csrf_token, product_id
+):
+    response = public_post(
+        client,
+        "/shop/alpha/add-to-cart",
+        public_csrf_token,
+        {"product_id": product_id, "quantity": "500"}
+    )
+
+    expected_status = 404 if product_id == "999999" else 400
+    assert response.status_code == expected_status
+
+
+def test_inactive_product_cannot_be_added_or_updated(
+    app, client, public_csrf_token, set_cart, shop_ids
+):
+    shop_id, product_id = shop_ids
+    with app.app_context():
+        db.session.get(Product, product_id).active = False
+        db.session.commit()
+
+    added = public_post(
+        client,
+        "/shop/alpha/add-to-cart",
+        public_csrf_token,
+        {"product_id": str(product_id), "quantity": "500"}
+    )
+    assert added.status_code == 404
+
+    set_cart(shop_id, product_id)
+    updated = public_post(
+        client,
+        "/shop/alpha/update-cart",
+        public_csrf_token,
+        {"product_id": str(product_id), "quantity": "500"}
+    )
+    assert updated.status_code == 404
+
+
+def test_cross_shop_cart_cannot_be_viewed_mutated_or_checked_out(
+    app, client, public_csrf_token, set_cart, shop_ids
+):
+    alpha_shop_id, alpha_product_id = shop_ids
+    beta_shop_id, beta_product_id = add_second_shop(app)
+    set_cart(alpha_shop_id, alpha_product_id)
+
+    cart = client.get("/shop/beta/cart")
+    add = public_post(
+        client,
+        "/shop/beta/add-to-cart",
+        public_csrf_token,
+        {"product_id": str(beta_product_id), "quantity": "500"}
+    )
+    checkout = public_post(
+        client,
+        "/shop/beta/place-order",
+        public_csrf_token,
+        {"name": "Test Customer", "phone": "9876543210"}
+    )
+
+    assert cart.status_code == 400
+    assert add.status_code == 400
+    assert checkout.status_code == 400
+    with app.app_context():
+        assert Order.query.filter_by(shop_id=beta_shop_id).count() == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "phone", "message"),
+    [
+        ("", "9876543210", b"Invalid name."),
+        ("A" * 101, "9876543210", b"Invalid name."),
+        ("Customer123", "9876543210", b"Invalid name."),
+        ("Test Customer", "98765abc210", b"Invalid phone number."),
+        ("Test Customer", "987654321", b"Invalid phone number."),
+    ]
+)
+def test_invalid_customer_details_preserve_cart(
+    app, client, public_csrf_token, set_cart, shop_ids, name, phone, message
+):
+    shop_id, product_id = shop_ids
+    set_cart(shop_id, product_id)
+
+    response = public_post(
+        client,
+        "/shop/alpha/place-order",
+        public_csrf_token,
+        {"name": name, "phone": phone}
+    )
+
+    assert response.status_code == 400
+    assert response.data == message
+    with client.session_transaction() as session:
+        assert session["cart"] == [{
+            "shop_id": shop_id,
+            "product_id": product_id,
+            "quantity": 500
+        }]
+    with app.app_context():
+        assert Order.query.count() == 0

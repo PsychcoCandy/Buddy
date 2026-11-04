@@ -1,0 +1,126 @@
+def test_testing_configuration_uses_an_isolated_sqlite_database(app):
+    assert app.config["TESTING"] is True
+    assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite://"
+
+
+def test_staff_routes_require_login(client):
+    response = client.get("/dashboard")
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/login?next=/dashboard")
+
+
+def test_login_succeeds_for_active_owner_and_stores_only_user_id(client, login):
+    response = login()
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/dashboard")
+    with client.session_transaction() as current_session:
+        assert isinstance(current_session["user_id"], int)
+        assert "user_email" not in current_session
+        assert "shop_id" not in current_session
+
+
+def test_login_rejects_missing_or_invalid_csrf_before_authentication(
+    client, monkeypatch
+):
+    def authentication_must_not_run(_email):
+        raise AssertionError("Authentication was attempted before CSRF validation")
+
+    monkeypatch.setattr("web_app.get_active_user_by_email", authentication_must_not_run)
+
+    missing = client.post(
+        "/login",
+        data={"email": "owner@alpha.test", "password": "correct-test-password"}
+    )
+
+    assert missing.status_code == 400
+    assert missing.data == b"Bad request."
+
+    login_page = client.get("/login")
+    assert login_page.status_code == 200
+    assert b'name="csrf_token"' in login_page.data
+    invalid = client.post(
+        "/login",
+        data={
+            "email": "owner@alpha.test",
+            "password": "correct-test-password",
+            "csrf_token": "invalid"
+        }
+    )
+
+    assert invalid.status_code == 400
+    assert invalid.data == b"Bad request."
+
+
+def test_login_failure_uses_generic_message_with_valid_csrf(client):
+    response = client.get("/login")
+    assert response.status_code == 200
+    with client.session_transaction() as session:
+        csrf_token = session["csrf_token"]
+
+    response = client.post(
+        "/login",
+        data={
+            "email": "owner@alpha.test",
+            "password": "wrong-password",
+            "csrf_token": csrf_token
+        }
+    )
+
+    assert response.status_code == 401
+    assert b"Invalid email or password." in response.data
+    assert b"does not exist" not in response.data
+
+
+def test_authenticated_post_rejects_missing_and_invalid_csrf_tokens(client, login):
+    login()
+
+    missing_token = client.post("/search-customer", data={"name": "Alpha"})
+    invalid_token = client.post(
+        "/search-customer",
+        data={"name": "Alpha", "csrf_token": "invalid"}
+    )
+
+    assert missing_token.status_code == 400
+    assert invalid_token.status_code == 400
+    assert missing_token.data == b"Bad request."
+    assert invalid_token.data == b"Bad request."
+
+
+def test_authenticated_post_accepts_valid_csrf_token(client, csrf_token):
+    response = client.post(
+        "/search-customer",
+        data={"name": "Nobody", "csrf_token": csrf_token}
+    )
+
+    assert response.status_code == 200
+    assert b"Nobody" in response.data
+
+
+def test_logout_requires_csrf_and_clears_authenticated_session(client, csrf_token):
+    rejected = client.post("/logout")
+    assert rejected.status_code == 400
+
+    response = client.post("/logout", data={"csrf_token": csrf_token})
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/login")
+    with client.session_transaction() as current_session:
+        assert "user_id" not in current_session
+        assert "csrf_token" not in current_session
+
+
+def test_staff_templates_include_a_csrf_protected_logout_form(app):
+    for template_name in (
+        "dashboard.html",
+        "current_orders.html",
+        "customer_orders.html",
+        "order_details.html",
+        "order_search.html",
+        "orders.html"
+    ):
+        source, _, _ = app.jinja_env.loader.get_source(app.jinja_env, template_name)
+
+        assert 'action="{{ url_for(\'logout\') }}"' in source
+        assert 'name="csrf_token"' in source

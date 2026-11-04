@@ -15,16 +15,20 @@
 
     <nav class="navbar">
 
-        <a class="brand" href="/">BUDDY</a>
+        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
 
         <div class="nav-links">
 
-            <a href="/">Home</a>
-            <a href="/menu">Menu</a>
-            <a href="/cart">Cart</a>
+            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
+            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
+            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
             <a href="/orders">Orders</a>
             <a href="/search-order">Search Orders</a>
             <a href="/current-orders">Current Orders</a>
+            <form method="POST" action="{{ url_for('logout') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit">Logout</button>
+            </form>
 
         </div>
 
@@ -162,10 +166,17 @@
     </a>
 
     <a
-        href="/dashboard?status=Completed"
-        class="{% if status_filter == 'Completed' %}active{% endif %}"
+        href="/dashboard?status=Out%20for%20Delivery"
+        class="{% if status_filter == 'Out for Delivery' %}active{% endif %}"
     >
-        Completed
+        Out for Delivery
+    </a>
+
+    <a
+        href="/dashboard?status=Delivered"
+        class="{% if status_filter == 'Delivered' %}active{% endif %}"
+    >
+        Delivered
     </a>
 
     <a
@@ -186,7 +197,7 @@
 
             <div>
 
-                <h4>Order #{{ order.order_id }}</h4>
+                <h4>Order #{{ order.order_number }}</h4>
 
                 <p>
                     Status:
@@ -202,8 +213,14 @@
 
                         <input
                             type="hidden"
-                            name="order_id"
-                            value="{{ order.order_id }}"
+                            name="csrf_token"
+                            value="{{ csrf_token }}"
+                        >
+
+                        <input
+                            type="hidden"
+                            name="order_number"
+                            value="{{ order.order_number }}"
                         >
 
                         <label>
@@ -245,12 +262,12 @@
                     Phone: {{ order.customer.phone }}
                 </p>
 
-                {% for item in order["items"] %}
+                {% for item in order.items %}
 
                     <p>
-                        {{ item.product }}
+                        {{ item.product.name }}
                         — {{ item.quantity_grams }} g
-                        — ₹{{ "%.2f"|format(item.price) }}
+                        — ₹{{ "%.2f"|format(item.line_total) }}
                     </p>
 
                 {% endfor %}
@@ -261,7 +278,7 @@
 
                 <br><br>
 
-                <a href="/order/{{ order['order_id'] }}">View Order</a>
+                <a href="/order/{{ order.order_number }}">View Order</a>
 
             </div>
 
