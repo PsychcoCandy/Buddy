@@ -4,13 +4,26 @@ import re
 
 import pytest
 
-from database import Order, Product, Shop, db
+from database import Order, Product, Shop, ShoppingCart, ShoppingCartItem, CheckoutContext, db
+from web_app import app as buddy_app
 
 
 def public_post(client, path, token, data=None, base_url=None):
     form_data = {"csrf_token": token}
     if data:
         form_data.update(data)
+    if (
+        any(segment in path for segment in ("add-to-cart", "update-cart", "remove-from-cart"))
+        and "cart_revision" not in form_data
+    ):
+        with client.session_transaction() as session:
+            cart_id = session.get("cart_id")
+        if cart_id:
+            with buddy_app.app_context():
+                cart = db.session.get(ShoppingCart, cart_id)
+                form_data["cart_revision"] = str(cart.revision if cart else 0)
+        else:
+            form_data["cart_revision"] = "0"
     return client.post(path, data=form_data, base_url=base_url)
 
 
@@ -84,11 +97,10 @@ def test_public_cart_mutations_accept_valid_csrf_and_ignore_client_price(
     )
     assert added.status_code == 302
     with client.session_transaction() as session:
-        assert session["cart"] == [{
-            "shop_id": shop_id,
-            "product_id": product_id,
-            "quantity": 500
-        }]
+        cart_id = session["cart_id"]
+        assert "cart" not in session
+    with app.app_context():
+        assert ShoppingCartItem.query.filter_by(cart_id=cart_id).one().quantity_grams == 500
 
     updated = public_post(
         client,
@@ -109,8 +121,8 @@ def test_public_cart_mutations_accept_valid_csrf_and_ignore_client_price(
         {"product_id": str(product_id), "total": "0.01"}
     )
     assert removed.status_code == 302
-    with client.session_transaction() as session:
-        assert session["cart"] == []
+    with app.app_context():
+        assert ShoppingCartItem.query.filter_by(cart_id=cart_id).count() == 0
 
 
 def test_host_based_storefront_form_uses_a_valid_public_csrf_token(
@@ -125,13 +137,20 @@ def test_host_based_storefront_form_uses_a_valid_public_csrf_token(
 
     assert menu.status_code == 200
     assert token_match is not None
+    bootstrap = client.post(
+        "/cart-bootstrap", base_url="https://alpha.example.test",
+        data={"csrf_token": token_match.group(1).decode()}
+    )
+    assert bootstrap.status_code == 200
+    revision_match = re.search(br'name="cart_revision" value="([^"]+)"', menu.data)
     response = client.post(
         "/add-to-cart",
         base_url="https://alpha.example.test",
         data={
             "csrf_token": token_match.group(1).decode(),
             "product_id": str(product_id),
-            "quantity": "500"
+            "quantity": "500",
+            "cart_revision": revision_match.group(1).decode()
         }
     )
     assert response.status_code == 302
@@ -170,7 +189,9 @@ def test_invalid_or_excessive_cart_updates_are_rejected(
     assert response.status_code == 400
     assert response.data == b"Invalid quantity."
     with client.session_transaction() as session:
-        assert session["cart"][0]["quantity"] == 500
+        cart_id = session["cart_id"]
+    with buddy_app.app_context():
+        assert ShoppingCartItem.query.filter_by(cart_id=cart_id).one().quantity_grams == 500
 
 
 @pytest.mark.parametrize("product_id", ["0", "-1", "1.5", "abc", "999999"])
@@ -257,21 +278,23 @@ def test_invalid_customer_details_preserve_cart(
 ):
     shop_id, product_id = shop_ids
     set_cart(shop_id, product_id)
+    checkout_page = client.get("/shop/alpha/checkout")
+    assert checkout_page.status_code == 200
+    key_match = re.search(br'name="checkout_key"\s+value="([^"]+)"', checkout_page.data)
+    assert key_match is not None
+    checkout_key = key_match.group(1).decode()
 
     response = public_post(
         client,
         "/shop/alpha/place-order",
         public_csrf_token,
-        {"name": name, "phone": phone}
+        {"name": name, "phone": phone, "checkout_key": checkout_key}
     )
 
     assert response.status_code == 400
     assert response.data == message
     with client.session_transaction() as session:
-        assert session["cart"] == [{
-            "shop_id": shop_id,
-            "product_id": product_id,
-            "quantity": 500
-        }]
+        cart_id = session["cart_id"]
     with app.app_context():
         assert Order.query.count() == 0
+        assert ShoppingCartItem.query.filter_by(cart_id=cart_id).one().quantity_grams == 500

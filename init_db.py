@@ -124,29 +124,46 @@ def parse_args():
         help="Interactively create a shop, initial catalog, and owner."
     )
     parser.add_argument(
+        "--init-schema",
+        action="store_true",
+        help="Create missing database tables for a fresh installation."
+    )
+    parser.add_argument(
         "--shop-subdomain",
         help="The existing shop subdomain for --create-owner."
     )
     args = parser.parse_args()
-    if args.create_owner and args.provision_shop:
-        parser.error("--create-owner and --provision-shop cannot be combined")
+    if sum((args.init_schema, args.create_owner, args.provision_shop)) > 1:
+        parser.error(
+            "--init-schema, --create-owner, and --provision-shop "
+            "are mutually exclusive."
+        )
     if args.create_owner and not args.shop_subdomain:
         parser.error("--shop-subdomain is required with --create-owner")
     if args.shop_subdomain and not args.create_owner:
         parser.error("--shop-subdomain requires --create-owner")
+    if not (args.init_schema or args.create_owner or args.provision_shop):
+        parser.error(
+            "Choose one operation: --init-schema, --provision-shop, "
+            "or --create-owner."
+        )
     return args
 
 
 def main():
     args = parse_args()
     with app.app_context():
-        db.create_all()
+        if args.init_schema:
+            db.create_all()
+            print("Database schema initialized.")
+            return 0
+
         if args.create_owner:
             return create_owner(args.shop_subdomain)
+
         if args.provision_shop:
             return provision_new_shop()
+
     return 0
-
-
 if __name__ == "__main__":
     raise SystemExit(main())

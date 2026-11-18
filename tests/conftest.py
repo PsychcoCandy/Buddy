@@ -1,25 +1,28 @@
 """Shared isolated Flask application fixtures for Buddy's pytest suite."""
 
 import os
+import uuid
 from datetime import datetime
 from decimal import Decimal
 
 import pytest
-from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash
+from tests.postgres_test_config import (
+    NORMAL_DATABASE_URL,
+    POSTGRES_TEST_DATABASE_URL,
+)
 
 # These must be set before importing web_app, which reads configuration at
 # module import time. The test database is never the developer's PostgreSQL DB.
-load_dotenv()
-NORMAL_DATABASE_URL = os.environ.get("DATABASE_URL")
-POSTGRES_TEST_DATABASE_URL = os.environ.get("BUDDY_TEST_DATABASE_URL")
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["SECRET_KEY"] = "buddy-pytest-secret"
 os.environ["BUDDY_BASE_DOMAIN"] = "example.test"
 os.environ["SESSION_COOKIE_SECURE"] = "false"
 
-from database import Product, Shop, User, db
-from web_app import app as buddy_app
+from database import Product, Shop, User, ShoppingCart, ShoppingCartItem, db
+from web_app import (
+    BROWSER_ID_COOKIE_NAME, app as buddy_app, signed_browser_identity
+)
 
 
 @pytest.fixture(scope="session")
@@ -112,7 +115,9 @@ def public_csrf_token(client):
     response = client.get("/shop/alpha/menu")
     assert response.status_code == 200
     with client.session_transaction() as session:
-        return session["csrf_token"]
+        token = session["csrf_token"]
+    assert client.post("/cart-bootstrap", data={"csrf_token": token}).status_code == 200
+    return token
 
 
 @pytest.fixture
@@ -126,11 +131,23 @@ def shop_ids(app):
 @pytest.fixture
 def set_cart(client):
     def _set_cart(shop_id, product_id, quantity=500):
+        cart_id = f"test-cart-{uuid.uuid4().hex}"
+        browser_id = f"test-browser-{uuid.uuid4().hex}"
+        with buddy_app.app_context():
+            db.session.add(ShoppingCart(
+                cart_id=cart_id, shop_id=shop_id, revision=0,
+                browser_id=browser_id,
+                created_at=datetime.now(), updated_at=datetime.now()
+            ))
+            db.session.add(ShoppingCartItem(
+                cart_id=cart_id, product_id=product_id,
+                quantity_grams=quantity
+            ))
+            db.session.commit()
         with client.session_transaction() as session:
-            session["cart"] = [{
-                "shop_id": shop_id,
-                "product_id": product_id,
-                "quantity": quantity
-            }]
+            session.pop("cart", None)
+            session.pop("checkout_context", None)
+            session["cart_id"] = cart_id
+        client.set_cookie(BROWSER_ID_COOKIE_NAME, signed_browser_identity(browser_id))
 
     return _set_cart

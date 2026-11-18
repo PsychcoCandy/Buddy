@@ -5,6 +5,7 @@ from functools import wraps
 from urllib.parse import urlsplit
 import secrets
 import re
+import hashlib
 from database import (
     db,
     Shop,
@@ -19,6 +20,7 @@ from database import (
     get_all_orders_for_shop,
     get_current_orders_for_shop,
     get_order_by_number,
+    get_order_by_checkout_key,
     update_order_status_for_shop,
     get_orders_by_customer_name,
     get_today_order_count_for_shop,
@@ -28,12 +30,19 @@ from database import (
     get_today_product_sales_for_shop,
     get_today_orders_for_shop,
     Order as DbOrder,
-    OrderItem as DbOrderItem
+    OrderItem as DbOrderItem,
+    ShoppingCart,
+    ShoppingCartItem,
+    CheckoutContext
 )
 import os
-from flask import Flask, render_template, request, session, redirect, url_for, flash, g
+from flask import (
+    Flask, render_template, request, session, redirect, url_for, flash, g,
+    jsonify, make_response
+)
 from werkzeug.security import check_password_hash
-from sqlalchemy.exc import SQLAlchemyError
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 load_dotenv()
 
@@ -52,6 +61,14 @@ app.config["SESSION_COOKIE_SECURE"] = (
 )
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=8)
 
+database_schema = os.getenv("BUDDY_DB_SCHEMA", "").strip()
+if database_schema:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", database_schema):
+        raise RuntimeError("BUDDY_DB_SCHEMA must be a PostgreSQL identifier.")
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+        "execution_options": {"schema_translate_map": {None: database_schema}}
+    }
+
 if not app.config["SECRET_KEY"]:
     raise RuntimeError("SECRET_KEY environment variable is required.")
 
@@ -60,6 +77,13 @@ db.init_app(app)
 STAFF_ROLES = {"owner", "staff"}
 MAX_CART_QUANTITY_GRAMS = 100_000
 MAX_CUSTOMER_NAME_LENGTH = 100
+CHECKOUT_KEY_MAX_LENGTH = 64
+CART_ID_SESSION_KEY = "cart_id"
+BROWSER_ID_COOKIE_NAME = "buddy_browser"
+BROWSER_ID_MAX_AGE_SECONDS = 60 * 60 * 24 * 30
+CHECKOUT_STATUS_ACTIVE = "active"
+CHECKOUT_STATUS_INVALIDATED = "invalidated"
+CHECKOUT_STATUS_COMPLETED = "completed"
 ALLOWED_STATUS_TRANSITIONS = {
     "New": ["Confirmed", "Cancelled"],
     "Confirmed": ["Preparing"],
@@ -140,7 +164,12 @@ def login_required(view):
         if g.current_user is None:
             next_url = request.full_path if request.query_string else request.path
             return redirect(url_for("login", next=next_url))
-        return view(*args, **kwargs)
+
+        response = make_response(view(*args, **kwargs))
+        # Prevent protected staff pages from being restored from browser cache
+        # after the authenticated session has ended.
+        response.headers["Cache-Control"] = "no-store, private"
+        return response
 
     return wrapped_view
 
@@ -189,6 +218,115 @@ def csrf_token_is_valid():
     )
 
 
+def _clear_obsolete_client_cart():
+    """Discard pre-server-cart cookies rather than trusting their item data."""
+    if "cart" in session or "checkout_context" in session:
+        session.pop("cart", None)
+        session.pop("checkout_context", None)
+        session.modified = True
+
+
+def get_session_cart_id():
+    _clear_obsolete_client_cart()
+    cart_id = session.get(CART_ID_SESSION_KEY)
+    if not isinstance(cart_id, str) or not 0 < len(cart_id) <= 64:
+        return None
+    return cart_id
+
+
+def browser_identity_serializer():
+    return URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="buddy-browser-id")
+
+
+def signed_browser_identity(browser_id):
+    return browser_identity_serializer().dumps({"browser_id": browser_id})
+
+
+def get_browser_identity():
+    """Read only a signed, HttpOnly anonymous-browser cookie."""
+    value = request.cookies.get(BROWSER_ID_COOKIE_NAME)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        payload = browser_identity_serializer().loads(
+            value, max_age=BROWSER_ID_MAX_AGE_SECONDS
+        )
+    except BadSignature:
+        return None
+    browser_id = payload.get("browser_id") if isinstance(payload, dict) else None
+    if not isinstance(browser_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", browser_id):
+        return None
+    return browser_id
+
+
+@app.route("/cart-bootstrap", methods=["POST"])
+@csrf_protect
+def cart_bootstrap():
+    if get_browser_identity() is not None:
+        return jsonify({"ready": True})
+    response = jsonify({"ready": True})
+    response.set_cookie(
+        BROWSER_ID_COOKIE_NAME,
+        signed_browser_identity(secrets.token_urlsafe(32)),
+        max_age=BROWSER_ID_MAX_AGE_SECONDS,
+        httponly=True,
+        secure=app.config["SESSION_COOKIE_SECURE"],
+        samesite="Lax",
+        path="/"
+    )
+    return response
+
+
+def cart_fingerprint(cart_items):
+    canonical = "|".join(
+        f"{item.product_id}:{item.quantity_grams}"
+        for item in sorted(cart_items, key=lambda item: item.product_id)
+    )
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def invalidate_active_checkout_contexts(cart_id, revision, now):
+    CheckoutContext.query.filter(
+        CheckoutContext.cart_id == cart_id,
+        CheckoutContext.status == CHECKOUT_STATUS_ACTIVE,
+        CheckoutContext.cart_revision < revision
+    ).update({
+        "status": CHECKOUT_STATUS_INVALIDATED,
+        "invalidated_at": now
+    }, synchronize_session=False)
+
+
+def is_checkout_key_integrity_error(error):
+    """Identify only the checkout-key uniqueness conflict for safe retry."""
+    original_error = getattr(error, "orig", None)
+    diagnostics = getattr(original_error, "diag", None)
+    if getattr(diagnostics, "constraint_name", None) == "uq_orders_shop_checkout_key":
+        return True
+
+    error_text = str(original_error).lower()
+    return (
+        "uq_orders_shop_checkout_key" in error_text
+        or "unique constraint failed: orders.shop_id, orders.checkout_key" in error_text
+    )
+
+
+def is_checkout_context_integrity_error(error):
+    """Identify only the expected one-context-per-cart-revision race."""
+    original_error = getattr(error, "orig", None)
+    diagnostics = getattr(original_error, "diag", None)
+    if getattr(diagnostics, "constraint_name", None) == "uq_checkout_contexts_cart_revision":
+        return True
+    return "uq_checkout_contexts_cart_revision" in str(original_error).lower()
+
+
+def is_cart_browser_integrity_error(error):
+    original_error = getattr(error, "orig", None)
+    diagnostics = getattr(original_error, "diag", None)
+    if getattr(diagnostics, "constraint_name", None) == "uq_carts_shop_browser":
+        return True
+    return "uq_carts_shop_browser" in str(original_error).lower()
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
 
@@ -229,74 +367,61 @@ def logout():
 
     return redirect(url_for("login"))
 
-def build_cart_items():
+def get_authorized_cart_for_shop(shop_id, lock=False):
+    """Resolve a cart only for its signed session and browser owner.
 
-    cart = session.get("cart", [])
-    cart_items = []
+    ``cart_id`` identifies the durable cart, while the signed HttpOnly browser
+    cookie authorizes this browser to use it. Neither value alone is enough.
+    """
+    cart_id = get_session_cart_id()
+    browser_id = get_browser_identity()
+    if cart_id is None or browser_id is None:
+        return None
 
-    if not isinstance(cart, list):
+    query = ShoppingCart.query.filter_by(cart_id=cart_id, shop_id=shop_id)
+    if lock:
+        query = query.with_for_update()
+    cart = query.first()
+    if cart is None or cart.browser_id != browser_id:
+        return None
+    return cart
+
+
+def get_cart_items(cart):
+    if cart is None:
         return []
+    return ShoppingCartItem.query.filter_by(cart_id=cart.cart_id).order_by(
+        ShoppingCartItem.product_id
+    ).all()
 
-    for item in cart:
 
-        if not isinstance(item, dict):
-            cart_items.append({
-                "product": "Unavailable product",
-                "product_id": None,
-                "shop_id": None,
-                "quantity": None,
-                "price": None,
-                "is_available": False
-            })
-            continue
+def build_cart_items(shop, cart=None):
+    cart = cart or get_authorized_cart_for_shop(shop["shop_id"])
+    if cart is None:
+        return [], None
 
-        product_id = item.get("product_id")
-        shop_id = item.get("shop_id")
-        quantity = item.get("quantity")
-
-        if (
-            not isinstance(product_id, int)
-            or not isinstance(shop_id, int)
-            or not isinstance(quantity, int)
-            or isinstance(quantity, bool)
-            or quantity <= 0
-            or quantity > MAX_CART_QUANTITY_GRAMS
-        ):
-            cart_items.append({
-                "product": "Unavailable product",
-                "product_id": product_id,
-                "shop_id": shop_id,
-                "quantity": quantity,
-                "price": None,
-                "is_available": False
-            })
-            continue
-
-        product = get_product_by_id_and_shop(product_id, shop_id)
-
+    cart_items = []
+    for item in get_cart_items(cart):
+        product = get_product_by_id_and_shop(item.product_id, shop["shop_id"])
         if product is None:
             cart_items.append({
                 "product": "Unavailable product",
-                "product_id": product_id,
-                "shop_id": shop_id,
-                "quantity": quantity,
+                "product_id": item.product_id,
+                "shop_id": shop["shop_id"],
+                "quantity": item.quantity_grams,
                 "price": None,
                 "is_available": False
             })
             continue
-
-        price = product.price_per_kg * (quantity / 1000)
-
         cart_items.append({
             "product": product.name,
             "product_id": product.id,
             "shop_id": product.shop_id,
-            "quantity": quantity,
-            "price": price,
+            "quantity": item.quantity_grams,
+            "price": product.price_per_kg * (item.quantity_grams / 1000),
             "is_available": True
         })
-
-    return cart_items
+    return cart_items, cart
 
 
 def calculate_cart_total(cart_items):
@@ -310,36 +435,26 @@ def calculate_cart_total(cart_items):
     return total
 
 
-def get_shop_checkout_items(shop):
-
-    cart = session.get("cart", [])
-
-    if not isinstance(cart, list) or not cart:
+def get_shop_checkout_items(shop, cart=None):
+    cart = cart or get_authorized_cart_for_shop(shop["shop_id"])
+    if cart is None:
         return None, "Your cart is empty."
-
     cart_items = []
-
-    for item in cart:
-
-        if not isinstance(item, dict):
-            return None, "Invalid shop cart."
-
-        product_id = item.get("product_id")
-        shop_id = item.get("shop_id")
-        quantity = item.get("quantity")
-
+    stored_items = get_cart_items(cart)
+    if not stored_items:
+        return None, "Your cart is empty."
+    for item in stored_items:
+        product_id = item.product_id
+        quantity = item.quantity_grams
         if (
             not isinstance(product_id, int)
-            or not isinstance(shop_id, int)
             or not isinstance(quantity, int)
             or isinstance(quantity, bool)
-            or shop_id != shop["shop_id"]
             or quantity <= 0
             or quantity > MAX_CART_QUANTITY_GRAMS
         ):
             return None, "Invalid shop cart."
-
-        product = get_product_by_id_and_shop(product_id, shop_id)
+        product = get_product_by_id_and_shop(product_id, shop["shop_id"])
 
         if product is None:
             return None, "A product in your cart is unavailable."
@@ -486,12 +601,14 @@ def render_shop_menu(shop, use_host_routing):
             if product.category.lower() == category.lower()
         ]
 
+    cart = get_authorized_cart_for_shop(shop["shop_id"])
     return render_template(
         "menu.html",
         products=products,
         category=category,
         shop=shop,
-        customer_urls=get_customer_urls(shop, use_host_routing)
+        customer_urls=get_customer_urls(shop, use_host_routing),
+        cart_revision=cart.revision if cart is not None else 0
     )
 
 
@@ -510,15 +627,9 @@ def get_positive_form_integer(field_name, maximum, error_message):
 
 
 def cart_belongs_to_shop(shop_id):
-    """Reject malformed or cross-shop carts before any mutation or checkout."""
-    cart = session.get("cart", [])
-    if not isinstance(cart, list):
-        return False
-
-    for item in cart:
-        if not isinstance(item, dict) or item.get("shop_id") != shop_id:
-            return False
-    return True
+    """A server cart is permanently bound to exactly one shop."""
+    cart_id = get_session_cart_id()
+    return cart_id is None or get_authorized_cart_for_shop(shop_id) is not None
 
 
 @app.route("/")
@@ -572,45 +683,86 @@ def add_cart_item_for_shop(shop, use_host_routing):
     if product_error:
         return product_error, 400
 
-    if not cart_belongs_to_shop(shop["shop_id"]):
-        return "Your cart belongs to another shop.", 400
+    browser_id = get_browser_identity()
+    if browser_id is None:
+        return "Browser setup is incomplete. Please refresh and try again.", 400
 
-    if "cart" not in session:
-        session["cart"] = []
+    raw_revision = request.form.get("cart_revision")
+    if raw_revision == "0":
+        expected_revision = 0
+    else:
+        expected_revision, revision_error = get_positive_form_integer(
+            "cart_revision", 2_147_483_647, "Cart changed. Please refresh."
+        )
+        if revision_error:
+            return revision_error, 409
 
-    if not isinstance(session["cart"], list):
-        return "Invalid shop cart.", 400
+    initial_cart_request = get_session_cart_id() is None and expected_revision == 0
+    for attempt in range(2):
+        db.session.rollback()
+        try:
+            with db.session.begin():
+                product = get_product_by_id_and_shop(product_id, shop["shop_id"])
+                if product is None:
+                    return "Product is unavailable.", 404
 
-    if quantity is None:
-        return "Invalid quantity.", 400
+                cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
+                if cart is None and get_session_cart_id() is not None:
+                    return "Cart unavailable.", 400
+                if cart is None:
+                    cart = ShoppingCart.query.filter_by(
+                        shop_id=shop["shop_id"], browser_id=browser_id
+                    ).with_for_update().first()
+                if cart is None:
+                    now = datetime.now()
+                    cart = ShoppingCart(
+                        cart_id=secrets.token_urlsafe(32), shop_id=shop["shop_id"],
+                        browser_id=browser_id, revision=0,
+                        created_at=now, updated_at=now
+                    )
+                    db.session.add(cart)
+                    db.session.flush()
 
-    product = get_product_by_id_and_shop(product_id, shop["shop_id"])
+                if cart.browser_id != browser_id:
+                    return "Cart changed. Please refresh.", 409
+                if cart.revision != expected_revision:
+                    if initial_cart_request:
+                        expected_revision = cart.revision
+                    else:
+                        return "Cart changed. Please refresh.", 409
 
-    if product is None:
-        return "Product is unavailable.", 404
+                item = ShoppingCartItem.query.filter_by(
+                    cart_id=cart.cart_id, product_id=product_id
+                ).first()
+                if item is None:
+                    db.session.add(ShoppingCartItem(
+                        cart_id=cart.cart_id, product_id=product_id,
+                        quantity_grams=quantity
+                    ))
+                else:
+                    if item.quantity_grams + quantity > MAX_CART_QUANTITY_GRAMS:
+                        return "Invalid quantity.", 400
+                    item.quantity_grams += quantity
 
-    for item in session["cart"]:
-
-        if (
-            item.get("shop_id") == shop["shop_id"]
-            and item.get("product_id") == product_id
-        ):
-            if item.get("quantity", 0) + quantity > MAX_CART_QUANTITY_GRAMS:
-                return "Invalid quantity.", 400
-            item["quantity"] += quantity
-            session.modified = True
-
-            flash(f"{quantity} g more of {product.name} added to cart.")
-
-            return redirect(get_customer_urls(shop, use_host_routing)["menu"])
-
-    session["cart"].append({
-        "shop_id": shop["shop_id"],
-        "product_id": product_id,
-        "quantity": quantity,
-    })
-
-    session.modified = True
+                now = datetime.now()
+                cart.revision += 1
+                cart.updated_at = now
+                invalidate_active_checkout_contexts(cart.cart_id, cart.revision, now)
+                created_cart_id = cart.cart_id
+            session[CART_ID_SESSION_KEY] = created_cart_id
+            break
+        except IntegrityError as error:
+            db.session.rollback()
+            if not (initial_cart_request and attempt == 0 and is_cart_browser_integrity_error(error)):
+                return "Could not update cart.", 500
+            # The parallel first add created the shared browser cart. Retry once
+            # against that authoritative row, merging this initial add safely.
+            continue
+        except SQLAlchemyError:
+            db.session.rollback()
+            return "Could not update cart.", 500
+    else:
+        return "Could not update cart.", 500
 
     flash(f"{product.name} ({quantity} g) added to cart.")
 
@@ -681,9 +833,10 @@ def cart():
 
 def render_shop_cart(shop, use_host_routing):
     if not cart_belongs_to_shop(shop["shop_id"]):
-        return "Your cart belongs to another shop.", 400
+        return "Cart unavailable.", 400
 
-    cart_items = build_cart_items()
+    cart = get_authorized_cart_for_shop(shop["shop_id"])
+    cart_items, cart = build_cart_items(shop, cart)
     total = calculate_cart_total(cart_items)
     has_unavailable_items = any(
         not item["is_available"]
@@ -697,7 +850,8 @@ def render_shop_cart(shop, use_host_routing):
         has_unavailable_items=has_unavailable_items,
         shop=shop,
         is_shop_cart=True,
-        customer_urls=get_customer_urls(shop, use_host_routing)
+        customer_urls=get_customer_urls(shop, use_host_routing),
+        cart_revision=cart.revision if cart is not None else 0
     )
 
 
@@ -726,23 +880,34 @@ def update_cart_for_shop(shop, use_host_routing):
         return product_error, 400
     if quantity_error:
         return quantity_error, 400
-    if not cart_belongs_to_shop(shop["shop_id"]):
-        return "Your cart belongs to another shop.", 400
-
-    if get_product_by_id_and_shop(product_id, shop["shop_id"]) is None:
-        return "Product is unavailable.", 404
-
-    for item in session.get("cart", []):
-
-        if (
-            item.get("product_id") == product_id
-            and item.get("shop_id") == shop["shop_id"]
-        ):
-            item["quantity"] = quantity
-            session.modified = True
-            return redirect(get_customer_urls(shop, use_host_routing)["cart"])
-
-    return "Cart item not found.", 404
+    raw_revision = request.form.get("cart_revision")
+    if raw_revision is None or not raw_revision.isdigit():
+        return "Cart changed. Please refresh.", 409
+    expected_revision = int(raw_revision)
+    db.session.rollback()
+    try:
+        with db.session.begin():
+            cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
+            if cart is None:
+                return "Cart unavailable.", 400
+            if cart.revision != expected_revision:
+                return "Cart changed. Please refresh.", 409
+            if get_product_by_id_and_shop(product_id, shop["shop_id"]) is None:
+                return "Product is unavailable.", 404
+            item = ShoppingCartItem.query.filter_by(
+                cart_id=cart.cart_id, product_id=product_id
+            ).first()
+            if item is None:
+                return "Cart item not found.", 404
+            item.quantity_grams = quantity
+            now = datetime.now()
+            cart.revision += 1
+            cart.updated_at = now
+            invalidate_active_checkout_contexts(cart.cart_id, cart.revision, now)
+    except SQLAlchemyError:
+        db.session.rollback()
+        return "Could not update cart.", 500
+    return redirect(get_customer_urls(shop, use_host_routing)["cart"])
 
 
 @app.route("/shop/<subdomain>/update-cart", methods=["POST"])
@@ -764,20 +929,32 @@ def remove_cart_item_for_shop(shop, use_host_routing):
     )
     if product_error:
         return product_error, 400
-    if not cart_belongs_to_shop(shop["shop_id"]):
-        return "Your cart belongs to another shop.", 400
-
-    for item in session.get("cart", []):
-
-        if (
-            item.get("product_id") == product_id
-            and item.get("shop_id") == shop["shop_id"]
-        ):
-            session["cart"].remove(item)
-            session.modified = True
-            return redirect(get_customer_urls(shop, use_host_routing)["cart"])
-
-    return "Cart item not found.", 404
+    raw_revision = request.form.get("cart_revision")
+    if raw_revision is None or not raw_revision.isdigit():
+        return "Cart changed. Please refresh.", 409
+    expected_revision = int(raw_revision)
+    db.session.rollback()
+    try:
+        with db.session.begin():
+            cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
+            if cart is None:
+                return "Cart unavailable.", 400
+            if cart.revision != expected_revision:
+                return "Cart changed. Please refresh.", 409
+            item = ShoppingCartItem.query.filter_by(
+                cart_id=cart.cart_id, product_id=product_id
+            ).first()
+            if item is None:
+                return "Cart item not found.", 404
+            db.session.delete(item)
+            now = datetime.now()
+            cart.revision += 1
+            cart.updated_at = now
+            invalidate_active_checkout_contexts(cart.cart_id, cart.revision, now)
+    except SQLAlchemyError:
+        db.session.rollback()
+        return "Could not update cart.", 500
+    return redirect(get_customer_urls(shop, use_host_routing)["cart"])
 
 
 @app.route("/shop/<subdomain>/remove-from-cart", methods=["POST"])
@@ -802,15 +979,55 @@ def shop_checkout(subdomain):
 
 
 def render_shop_checkout(shop, use_host_routing):
-    cart_items, error = get_shop_checkout_items(shop)
+    db.session.rollback()
+    try:
+        with db.session.begin():
+            cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
+            if cart is None:
+                return "Cart unavailable.", 400
+            cart_items, error = get_shop_checkout_items(shop, cart)
+            if error:
+                return error, 400
+            fingerprint = cart_fingerprint(get_cart_items(cart))
+            context = CheckoutContext.query.filter_by(
+                shop_id=shop["shop_id"], cart_id=cart.cart_id,
+                cart_revision=cart.revision
+            ).first()
+            if context is None:
+                context = CheckoutContext(
+                    checkout_key=secrets.token_urlsafe(32), shop_id=shop["shop_id"],
+                    cart_id=cart.cart_id, cart_revision=cart.revision,
+                    cart_fingerprint=fingerprint, status=CHECKOUT_STATUS_ACTIVE,
+                    created_at=datetime.now()
+                )
+                db.session.add(context)
+                db.session.flush()
+            if context.status != CHECKOUT_STATUS_ACTIVE:
+                return "Cart changed. Please refresh.", 409
+            checkout_key = context.checkout_key
+    except IntegrityError as error:
+        # A concurrent first checkout GET inserted the unique context first.
+        db.session.rollback()
+        if not is_checkout_context_integrity_error(error):
+            return "Could not start checkout.", 500
+        cart = get_authorized_cart_for_shop(shop["shop_id"])
+        if cart is None:
+            return "Cart unavailable.", 400
+        context = CheckoutContext.query.filter_by(
+            shop_id=shop["shop_id"], cart_id=cart.cart_id,
+            cart_revision=cart.revision
+        ).first()
+        if context is None or context.status != CHECKOUT_STATUS_ACTIVE:
+            return "Cart changed. Please refresh.", 409
+        cart_items, error = get_shop_checkout_items(shop, cart)
+        if error:
+            return error, 400
+        checkout_key = context.checkout_key
+    except SQLAlchemyError:
+        db.session.rollback()
+        return "Could not start checkout.", 500
 
-    if error:
-        return error, 400
-
-    total = sum(
-        (item["line_total"] for item in cart_items),
-        Decimal("0.00")
-    )
+    total = sum((item["line_total"] for item in cart_items), Decimal("0.00"))
 
     return render_template(
         "checkout.html",
@@ -818,6 +1035,7 @@ def render_shop_checkout(shop, use_host_routing):
         total=total,
         shop=shop,
         is_shop_checkout=True,
+        checkout_key=checkout_key,
         customer_urls=get_customer_urls(shop, use_host_routing)
     )
 
@@ -834,34 +1052,16 @@ def place_shop_order(subdomain):
 
 
 def create_shop_order(shop, use_host_routing):
-    try:
-        name = request.form["name"].strip()
-        submitted_phone = request.form["phone"].strip()
-    except KeyError:
-        return "Invalid customer details.", 400
-
-    phone = "".join(
-        character
-        for character in submitted_phone
-        if character.isdigit()
-    )
-
+    checkout_key = request.form.get("checkout_key", "")
+    cart_id = get_session_cart_id()
     if (
-        not name
-        or len(name) > MAX_CUSTOMER_NAME_LENGTH
-        or not name.replace(" ", "").isalpha()
+        not isinstance(checkout_key, str)
+        or not 0 < len(checkout_key) <= CHECKOUT_KEY_MAX_LENGTH
+        or cart_id is None
     ):
-        return "Invalid name.", 400
+        return "Invalid checkout.", 400
 
-    if (
-        not re.fullmatch(r"[0-9\s()-]+", submitted_phone)
-        or len(phone) != 10
-    ):
-        return "Invalid phone number.", 400
-
-    if not cart_belongs_to_shop(shop["shop_id"]):
-        return "Invalid shop cart.", 400
-
+    order = None
     try:
         # Shop lookup occurs before this helper. End its read-only transaction
         # so the complete checkout write path below has one explicit boundary.
@@ -877,49 +1077,105 @@ def create_shop_order(shop, use_host_routing):
             if active_shop is None:
                 return "Shop not found.", 404
 
-            cart_items, error = get_shop_checkout_items(shop)
-            if error:
-                return error, 400
+            cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
+            if cart is None:
+                return "Cart unavailable.", 400
+            context = CheckoutContext.query.filter_by(
+                checkout_key=checkout_key, shop_id=shop["shop_id"],
+                cart_id=cart_id
+            ).with_for_update().first()
+            if context is None:
+                return "Invalid checkout.", 400
+            if context.status == CHECKOUT_STATUS_COMPLETED:
+                order = context.order or get_order_by_checkout_key(
+                    shop["shop_id"], checkout_key
+                )
+                if order is None:
+                    return "Could not place order.", 500
+            elif context.status != CHECKOUT_STATUS_ACTIVE:
+                return "Cart changed. Please refresh.", 409
+            elif cart.revision != context.cart_revision or (
+                cart_fingerprint(get_cart_items(cart)) != context.cart_fingerprint
+            ):
+                return "Cart changed. Please refresh.", 409
+            else:
+                try:
+                    name = request.form["name"].strip()
+                    submitted_phone = request.form["phone"].strip()
+                except KeyError:
+                    return "Invalid customer details.", 400
+                phone = "".join(character for character in submitted_phone if character.isdigit())
+                if (
+                    not name or len(name) > MAX_CUSTOMER_NAME_LENGTH
+                    or not name.replace(" ", "").isalpha()
+                ):
+                    return "Invalid name.", 400
+                if not re.fullmatch(r"[0-9\s()-]+", submitted_phone) or len(phone) != 10:
+                    return "Invalid phone number.", 400
 
-            now = datetime.now()
-            customer = get_or_create_customer(
-                shop["shop_id"],
-                name,
-                phone,
-                now
-            )
+                cart_items, error = get_shop_checkout_items(shop, cart)
+                if error:
+                    return error, 400
 
-            order = DbOrder(
-                order_number=get_next_order_number(shop["shop_id"]),
-                shop_id=shop["shop_id"],
-                customer_id=customer.id,
-                status="New",
-                total=Decimal("0.00"),
-                created_at=now,
-                updated_at=now
-            )
-            db.session.add(order)
-            db.session.flush()
+                now = datetime.now()
+                customer = get_or_create_customer(
+                    shop["shop_id"],
+                    name,
+                    phone,
+                    now
+                )
 
-            total = Decimal("0.00")
+                order = DbOrder(
+                    order_number=get_next_order_number(shop["shop_id"]),
+                    checkout_key=checkout_key,
+                    shop_id=shop["shop_id"],
+                    customer_id=customer.id,
+                    status="New",
+                    total=Decimal("0.00"),
+                    created_at=now,
+                    updated_at=now
+                )
+                db.session.add(order)
+                db.session.flush()
 
-            for item in cart_items:
-                db.session.add(DbOrderItem(
+                total = Decimal("0.00")
+
+                for item in cart_items:
+                    db.session.add(DbOrderItem(
+                        order=order,
+                        product=item["product"],
+                        quantity_grams=item["quantity"],
+                        unit_price=item["unit_price"],
+                        line_total=item["line_total"]
+                    ))
+                    total += item["line_total"]
+
+                order.total = total
+                context.status = CHECKOUT_STATUS_COMPLETED
+                context.order = order
+                context.completed_at = now
+                for item in get_cart_items(cart):
+                    db.session.delete(item)
+                cart.revision += 1
+                cart.updated_at = now
+                invalidate_active_checkout_contexts(cart.cart_id, cart.revision, now)
+
+    except IntegrityError as error:
+        db.session.rollback()
+        if is_checkout_key_integrity_error(error):
+            order = get_order_by_checkout_key(shop["shop_id"], checkout_key)
+            if order is not None:
+                return render_template(
+                    "order_success.html",
                     order=order,
-                    product=item["product"],
-                    quantity_grams=item["quantity"],
-                    unit_price=item["unit_price"],
-                    line_total=item["line_total"]
-                ))
-                total += item["line_total"]
-
-            order.total = total
-
+                    shop=shop,
+                    is_shop_order_success=True,
+                    customer_urls=get_customer_urls(shop, use_host_routing)
+                )
+        return "Could not place order.", 500
     except SQLAlchemyError:
         db.session.rollback()
         return "Could not place order.", 500
-
-    session.pop("cart", None)
 
     return render_template(
         "order_success.html",

@@ -95,6 +95,8 @@
                     value="{{ product.id }}"
                 >
 
+                <input type="hidden" name="cart_revision" value="{{ cart_revision }}">
+
                 <label>Quantity (grams):</label>
 
                 <input
@@ -105,7 +107,7 @@
                     required
                 >
 
-                <button type="submit">
+                <button type="submit" data-cart-submit disabled>
                     Add to Cart
                 </button>
 
@@ -116,6 +118,32 @@
     {% endfor %}
 
 </div>
+
+<p id="cart-bootstrap-status" aria-live="polite">Preparing cart…</p>
+<script>
+(() => {
+    const controls = document.querySelectorAll('[data-cart-submit]');
+    const status = document.getElementById('cart-bootstrap-status');
+    const fail = message => { status.textContent = message; };
+    const bootstrap = async () => {
+        const response = await fetch('/cart-bootstrap', {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: new URLSearchParams({csrf_token: '{{ csrf_token }}'})
+        });
+        if (!response.ok) throw new Error('bootstrap failed');
+        controls.forEach(control => { control.disabled = false; });
+        status.textContent = '';
+    };
+    if (!navigator.locks) {
+        fail('Your browser cannot safely prepare a cart. Please use a current browser.');
+        return;
+    }
+    navigator.locks.request('buddy-cart-bootstrap', bootstrap).catch(() =>
+        fail('Unable to prepare your cart. Please refresh and try again.')
+    );
+})();
+</script>
 
 </body>
 

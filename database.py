@@ -1,5 +1,5 @@
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import UniqueConstraint, text
+from sqlalchemy import CheckConstraint, UniqueConstraint, func, select, text
 from decimal import Decimal
 
 db = SQLAlchemy()
@@ -98,10 +98,16 @@ class Order(db.Model):
             "order_number",
             name="uq_orders_shop_order_number"
         ),
+        UniqueConstraint(
+            "shop_id",
+            "checkout_key",
+            name="uq_orders_shop_checkout_key"
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     order_number = db.Column(db.Integer, nullable=False)
+    checkout_key = db.Column(db.String(64), nullable=True)
     shop_id = db.Column(
         db.Integer,
         db.ForeignKey("shops.id"),
@@ -119,6 +125,77 @@ class Order(db.Model):
 
     customer = db.relationship("Customer", back_populates="orders")
     items = db.relationship("OrderItem", back_populates="order")
+
+
+class ShoppingCart(db.Model):
+    """The authoritative, server-side cart for an anonymous browser session."""
+    __tablename__ = "shopping_carts"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "browser_id", name="uq_carts_shop_browser"),
+        CheckConstraint("revision >= 0", name="ck_shopping_carts_revision_nonnegative"),
+    )
+
+    cart_id = db.Column(db.String(64), primary_key=True)
+    shop_id = db.Column(db.Integer, db.ForeignKey("shops.id"), nullable=False)
+    browser_id = db.Column(db.String(64), nullable=False)
+    revision = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False)
+
+    items = db.relationship(
+        "ShoppingCartItem", back_populates="cart", cascade="all, delete-orphan"
+    )
+
+
+class ShoppingCartItem(db.Model):
+    __tablename__ = "shopping_cart_items"
+    __table_args__ = (
+        UniqueConstraint("cart_id", "product_id", name="uq_cart_items_cart_product"),
+        CheckConstraint("quantity_grams > 0", name="ck_cart_items_quantity_positive"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    cart_id = db.Column(
+        db.String(64), db.ForeignKey("shopping_carts.cart_id"), nullable=False
+    )
+    product_id = db.Column(db.Integer, db.ForeignKey("products.id"), nullable=False)
+    quantity_grams = db.Column(db.Integer, nullable=False)
+
+    cart = db.relationship("ShoppingCart", back_populates="items")
+    product = db.relationship("Product")
+
+
+class CheckoutContext(db.Model):
+    """One durable checkout attempt for one immutable cart revision."""
+    __tablename__ = "checkout_contexts"
+    __table_args__ = (
+        UniqueConstraint(
+            "shop_id", "cart_id", "cart_revision",
+            name="uq_checkout_contexts_cart_revision"
+        ),
+        CheckConstraint(
+            "status IN ('active', 'invalidated', 'completed')",
+            name="ck_checkout_contexts_status"
+        ),
+        CheckConstraint(
+            "cart_revision >= 0", name="ck_checkout_contexts_revision_nonnegative"
+        ),
+    )
+
+    checkout_key = db.Column(db.String(64), primary_key=True)
+    shop_id = db.Column(db.Integer, db.ForeignKey("shops.id"), nullable=False)
+    cart_id = db.Column(
+        db.String(64), db.ForeignKey("shopping_carts.cart_id"), nullable=False
+    )
+    cart_revision = db.Column(db.Integer, nullable=False)
+    cart_fingerprint = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(20), nullable=False)
+    order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), unique=True)
+    created_at = db.Column(db.DateTime, nullable=False)
+    invalidated_at = db.Column(db.DateTime)
+    completed_at = db.Column(db.DateTime)
+
+    order = db.relationship("Order")
 
 
 class OrderItem(db.Model):
@@ -212,16 +289,10 @@ def get_or_create_customer(shop_id, name, phone, created_at):
 
 
 def get_next_order_number(shop_id):
-
     result = db.session.execute(
-        text(
-            """
-            SELECT COALESCE(MAX(order_number), 0) + 1
-            FROM orders
-            WHERE shop_id = :shop_id
-            """
-        ),
-        {"shop_id": shop_id}
+        select(
+            func.coalesce(func.max(Order.order_number), 0) + 1
+        ).where(Order.shop_id == shop_id)
     )
 
     return result.scalar_one()
@@ -276,6 +347,13 @@ def get_order_by_number(order_number, shop_id):
     return Order.query.filter_by(
         order_number=order_number,
         shop_id=shop_id
+    ).first()
+
+
+def get_order_by_checkout_key(shop_id, checkout_key):
+    return Order.query.filter_by(
+        shop_id=shop_id,
+        checkout_key=checkout_key
     ).first()
 
 

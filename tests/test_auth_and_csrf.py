@@ -102,13 +102,36 @@ def test_logout_requires_csrf_and_clears_authenticated_session(client, csrf_toke
     rejected = client.post("/logout")
     assert rejected.status_code == 400
 
+    invalid = client.post("/logout", data={"csrf_token": "invalid"})
+    assert invalid.status_code == 400
+
     response = client.post("/logout", data={"csrf_token": csrf_token})
 
     assert response.status_code == 302
     assert response.headers["Location"].endswith("/login")
+    assert response.headers["Cache-Control"] == "no-store, private"
     with client.session_transaction() as current_session:
         assert "user_id" not in current_session
         assert "csrf_token" not in current_session
+
+    protected_page = client.get("/dashboard")
+    assert protected_page.status_code == 302
+    assert protected_page.headers["Location"].endswith("/login?next=/dashboard")
+
+
+def test_authenticated_staff_responses_are_not_stored(client, login):
+    assert login().status_code == 302
+
+    for path in ("/dashboard", "/orders", "/current-orders", "/search-order", "/order/999999"):
+        response = client.get(path)
+
+        assert response.headers["Cache-Control"] == "no-store, private"
+
+
+def test_public_storefront_response_remains_cacheable(client):
+    response = client.get("/shop/alpha")
+
+    assert "Cache-Control" not in response.headers
 
 
 def test_staff_templates_include_a_csrf_protected_logout_form(app):
@@ -124,3 +147,4 @@ def test_staff_templates_include_a_csrf_protected_logout_form(app):
 
         assert 'action="{{ url_for(\'logout\') }}"' in source
         assert 'name="csrf_token"' in source
+        assert "return confirm('Are you sure you want to log out?');" in source
