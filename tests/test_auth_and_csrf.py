@@ -35,7 +35,7 @@ def test_login_rejects_missing_or_invalid_csrf_before_authentication(
     )
 
     assert missing.status_code == 400
-    assert missing.data == b"Bad request."
+    assert b"refresh and try again" in missing.data.lower()
 
     login_page = client.get("/login")
     assert login_page.status_code == 200
@@ -50,7 +50,7 @@ def test_login_rejects_missing_or_invalid_csrf_before_authentication(
     )
 
     assert invalid.status_code == 400
-    assert invalid.data == b"Bad request."
+    assert b"refresh and try again" in invalid.data.lower()
 
 
 def test_login_failure_uses_generic_message_with_valid_csrf(client):
@@ -84,8 +84,8 @@ def test_authenticated_post_rejects_missing_and_invalid_csrf_tokens(client, logi
 
     assert missing_token.status_code == 400
     assert invalid_token.status_code == 400
-    assert missing_token.data == b"Bad request."
-    assert invalid_token.data == b"Bad request."
+    assert b"refresh and try again" in missing_token.data.lower()
+    assert b"refresh and try again" in invalid_token.data.lower()
 
 
 def test_authenticated_post_accepts_valid_csrf_token(client, csrf_token):
@@ -134,17 +134,29 @@ def test_public_storefront_response_remains_cacheable(client):
     assert "Cache-Control" not in response.headers
 
 
-def test_staff_templates_include_a_csrf_protected_logout_form(app):
+def test_staff_templates_include_a_csrf_protected_logout_form(app, client, login):
+    base_source, _, _ = app.jinja_env.loader.get_source(app.jinja_env, "staff_base.html")
+    assert 'action="{{ url_for(\'logout\') }}"' in base_source
+    assert 'name="csrf_token"' in base_source
+    assert "return confirm('Are you sure you want to log out?');" in base_source
+
     for template_name in (
         "dashboard.html",
         "current_orders.html",
         "customer_orders.html",
         "order_details.html",
         "order_search.html",
-        "orders.html"
+        "orders.html",
+        "products.html",
+        "product_form.html",
     ):
         source, _, _ = app.jinja_env.loader.get_source(app.jinja_env, template_name)
+        assert '{% extends "staff_base.html" %}' in source
 
-        assert 'action="{{ url_for(\'logout\') }}"' in source
-        assert 'name="csrf_token"' in source
-        assert "return confirm('Are you sure you want to log out?');" in source
+    assert login().status_code == 302
+    for path in ("/dashboard", "/orders", "/current-orders", "/search-order", "/products", "/products/new"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert b'action="/logout"' in response.data
+        assert b'name="csrf_token"' in response.data
+        assert b"return confirm('Are you sure you want to log out?');" in response.data

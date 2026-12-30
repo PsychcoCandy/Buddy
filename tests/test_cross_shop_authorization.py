@@ -125,9 +125,9 @@ def test_staff_cannot_view_or_search_another_shops_order(app, client):
     )
 
     assert details.status_code == 404
-    assert details.data == b"Order not found."
+    assert b"Order not found." in details.data
     assert order_search.status_code == 404
-    assert order_search.data == b"Order not found."
+    assert b"Order not found." in order_search.data
     assert customer_search.status_code == 200
     assert b"No orders found for this customer." in customer_search.data
     # The submitted search term is echoed in the page heading, but no Shop B

@@ -1,0 +1,100 @@
+{% extends "staff_base.html" %}
+
+{% block title %}Buddy - {{ "Add Product" if mode == "create" else "Edit Product" }}{% endblock %}
+
+{% block content %}
+
+    <h1>{{ current_shop.name }}</h1>
+    <h2>{{ "Add Product" if mode == "create" else "Edit Product" }}</h2>
+
+    {% if error %}
+        <div class="notice-banner" role="alert">
+            <p>{{ error }}</p>
+            {% if request_id %}
+                <p class="error-request-id">Request ID: <code>{{ request_id }}</code></p>
+            {% endif %}
+        </div>
+    {% endif %}
+
+    <div class="checkout-card">
+        <form
+            method="POST"
+            enctype="multipart/form-data"
+            action="{{ url_for('create_product') if mode == 'create' else url_for('update_product', product_id=product.id) }}"
+        >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+            <label for="name">Product Name</label>
+            <input
+                type="text"
+                id="name"
+                name="name"
+                maxlength="100"
+                value="{{ form_values.name }}"
+                required
+            >
+
+            {% if mode == "create" %}
+                <label for="category">Category</label>
+                <select id="category" name="category" required>
+                    <option value="Chicken" {% if form_values.category == "Chicken" %}selected{% endif %}>Chicken</option>
+                    <option value="Mutton" {% if form_values.category == "Mutton" %}selected{% endif %}>Mutton</option>
+                </select>
+            {% else %}
+                <p>Category: <strong>{{ form_values.category }}</strong></p>
+            {% endif %}
+
+            <label for="price">Price per kg (₹)</label>
+            <input
+                type="number"
+                id="price"
+                name="price"
+                step="0.01"
+                min="0.01"
+                value="{{ form_values.price }}"
+                required
+            >
+
+            <label for="photo">Product Photo (JPG, PNG, or WebP, max 2 MB)</label>
+            {% if mode == "edit" and product %}
+                <img
+                    class="product-photo product-photo-preview"
+                    src="{{ product_photo_url(product) }}"
+                    alt="{{ product.name }}"
+                >
+                {% if product.image %}
+                    <label class="checkbox-option" for="remove_photo">
+                        <input type="checkbox" id="remove_photo" name="remove_photo" value="1">
+                        Remove current photo
+                    </label>
+                {% endif %}
+            {% endif %}
+            <input
+                type="file"
+                id="photo"
+                name="photo"
+                accept="image/jpeg,image/png,image/webp"
+            >
+
+            <label class="checkbox-option" for="active">
+                <input
+                    type="checkbox"
+                    id="active"
+                    name="active"
+                    value="1"
+                    {% if form_values.active %}checked{% endif %}
+                >
+                In Stock (visible on menu)
+            </label>
+
+            <button type="submit">
+                {{ "Add Product" if mode == "create" else "Save Changes" }}
+            </button>
+        </form>
+    </div>
+
+    <p>
+        <a href="{{ url_for('products_page') }}">Back to Products</a>
+    </p>
+
+{% endblock %}

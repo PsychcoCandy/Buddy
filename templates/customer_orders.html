@@ -1,39 +1,11 @@
-<!DOCTYPE html>
-<html>
+{% extends "staff_base.html" %}
+{% from "staff_base.html" import render_pagination %}
 
-<head>
-    <title>Buddy - Customer Orders</title>
+{% block title %}Buddy - Customer Orders{% endblock %}
 
-    <link
-        rel="stylesheet"
-        href="{{ url_for('static', filename='style.css') }}"
-    >
+{% block content %}
 
-</head>
-
-<body>
-
-    <nav class="navbar">
-
-        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
-
-        <div class="nav-links">
-
-            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
-            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
-            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/orders">Orders</a>
-            <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit">Logout</button>
-            </form>
-
-        </div>
-
-    </nav>
-
-    <h1>Buddy</h1>
+    <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
 
     <h2>Orders for {{ name }}</h2>
 
@@ -43,7 +15,7 @@
 
         {% for order in orders %}
 
-            <div>
+            <div class="order-card">
 
                 <h3>
                     Order #{{ order.order_number }}
@@ -51,7 +23,11 @@
 
                 <p>
                     Customer:
-                    {{ order.customer.name }}
+                    {{ order.customer_name }}
+                </p>
+
+                <p>
+                    Placed: {{ order.created_at | local_datetime }}
                 </p>
 
                 <p>
@@ -60,8 +36,33 @@
                 </p>
 
                 <p>
+                    Status: <strong>{{ format_order_status(order) }}</strong>
+                </p>
+
+                <p>
+                    Order Type: {{ format_fulfillment_type(order) }}
+                </p>
+
+                {% if order.delivery_address %}
+                    <p class="order-address">
+                        Delivery Address: {{ order.delivery_address }}
+                    </p>
+                {% endif %}
+
+                {% if order.status == "Cancelled" and order.cancellation_reason %}
+                    <p class="order-address">
+                        Cancellation Reason: {{ order.cancellation_reason }}
+                    </p>
+                {% endif %}
+                {% if order.status == "Cancelled" and order.cancelled_at %}
+                    <p>
+                        Cancelled At: {{ order.cancelled_at | local_datetime }}
+                    </p>
+                {% endif %}
+
+                <p>
                     Total:
-                    ₹{{ "%.2f"|format(order.total) }}
+                    ₹{{ order.total | money }}
                 </p>
 
                 <a href="/order/{{ order.order_number }}">
@@ -82,8 +83,8 @@
 
     {% endif %}
 
+    {{ render_pagination("search_customer_page", page, total_pages, total_orders, {"name": name}) }}
+
     <a href="/search-order">Search Again</a>
 
-</body>
-
-</html>
+{% endblock %}

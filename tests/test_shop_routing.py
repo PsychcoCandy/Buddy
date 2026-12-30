@@ -26,7 +26,7 @@ def test_unrelated_host_is_not_allowed_to_select_a_shop(client):
     response = client.get("/", base_url="https://alpha.evil.test")
 
     assert response.status_code == 404
-    assert response.data == b"Shop not found."
+    assert b"Shop not found." in response.data
 
 
 def test_path_based_shop_route_remains_available_for_local_compatibility(client):

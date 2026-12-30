@@ -22,3 +22,7 @@ Thumbs.db
 
 # Buddy local data
 data/
+backups/
+uploads/
+*.dump
+*.dump.tmp

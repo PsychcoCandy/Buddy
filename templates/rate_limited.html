@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block title %}Too Many Requests{% endblock %}
+
+{% block content %}
+
+    <main class="checkout-card rate-limit-card">
+        <h1>Too Many Requests</h1>
+        <p>
+            You have made too many attempts in a short time. Please wait
+            {{ retry_after }} seconds and try again.
+        </p>
+        <p>
+            <a href="{{ back_url }}">{{ back_label }}</a>
+        </p>
+    </main>
+
+{% endblock %}

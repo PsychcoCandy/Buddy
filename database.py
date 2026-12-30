@@ -1,8 +1,22 @@
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+import math
+import re
+import secrets
+
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import CheckConstraint, UniqueConstraint, func, select, text
-from decimal import Decimal
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint, event, func, select, text
+from sqlalchemy.orm import Session, selectinload
+
+from buddy.statuses import COUNTABLE_SALES_STATUSES, TERMINAL_ORDER_STATUSES
 
 db = SQLAlchemy()
+ORDERS_PER_PAGE = 25
+
+
+def utc_now():
+    """Return current UTC timestamp as a naive UTC datetime for DB storage."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 # PostgreSQL advisory locks are namespaced by two signed 32-bit integers. This
@@ -49,6 +63,9 @@ class User(db.Model):
 
 class Product(db.Model):
     __tablename__ = "products"
+    __table_args__ = (
+        Index("ix_products_shop_active", "shop_id", "active", "category", "name"),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     shop_id = db.Column(
@@ -68,7 +85,7 @@ class Product(db.Model):
 
     @property
     def price_per_kg(self):
-        return float(self.price)
+        return Decimal(self.price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class Customer(db.Model):
@@ -103,11 +120,23 @@ class Order(db.Model):
             "checkout_key",
             name="uq_orders_shop_checkout_key"
         ),
+        UniqueConstraint(
+            "tracking_token",
+            name="uq_orders_tracking_token"
+        ),
+        CheckConstraint(
+            "fulfillment_type IS NULL OR fulfillment_type IN ('delivery', 'pickup')",
+            name="ck_orders_fulfillment_type"
+        ),
+        Index("ix_orders_shop_created_at", "shop_id", "created_at"),
+        Index("ix_orders_shop_status_created_at", "shop_id", "status", "created_at"),
+        Index("ix_orders_customer_id", "customer_id"),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     order_number = db.Column(db.Integer, nullable=False)
     checkout_key = db.Column(db.String(64), nullable=True)
+    tracking_token = db.Column(db.String(64), nullable=False)
     shop_id = db.Column(
         db.Integer,
         db.ForeignKey("shops.id"),
@@ -118,7 +147,12 @@ class Order(db.Model):
         db.ForeignKey("customers.id"),
         nullable=False
     )
+    customer_name = db.Column(db.String(100), nullable=False)
+    fulfillment_type = db.Column(db.String(20), nullable=True)
+    delivery_address = db.Column(db.String(500), nullable=True)
     status = db.Column(db.String(50), nullable=False)
+    cancellation_reason = db.Column(db.String(500), nullable=True)
+    cancelled_at = db.Column(db.DateTime, nullable=True)
     total = db.Column(db.Numeric(10, 2), nullable=False)
     created_at = db.Column(db.DateTime, nullable=False)
     updated_at = db.Column(db.DateTime, nullable=False)
@@ -133,6 +167,7 @@ class ShoppingCart(db.Model):
     __table_args__ = (
         UniqueConstraint("shop_id", "browser_id", name="uq_carts_shop_browser"),
         CheckConstraint("revision >= 0", name="ck_shopping_carts_revision_nonnegative"),
+        Index("ix_shopping_carts_updated_at", "updated_at"),
     )
 
     cart_id = db.Column(db.String(64), primary_key=True)
@@ -189,6 +224,8 @@ class CheckoutContext(db.Model):
     )
     cart_revision = db.Column(db.Integer, nullable=False)
     cart_fingerprint = db.Column(db.String(64), nullable=False)
+    price_fingerprint = db.Column(db.String(64), nullable=True)
+    quoted_prices = db.Column(db.Text, nullable=True)
     status = db.Column(db.String(20), nullable=False)
     order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), unique=True)
     created_at = db.Column(db.DateTime, nullable=False)
@@ -200,6 +237,10 @@ class CheckoutContext(db.Model):
 
 class OrderItem(db.Model):
     __tablename__ = "order_items"
+    __table_args__ = (
+        Index("ix_order_items_order_id", "order_id"),
+        Index("ix_order_items_product_id", "product_id"),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     order_id = db.Column(
@@ -212,6 +253,7 @@ class OrderItem(db.Model):
         db.ForeignKey("products.id"),
         nullable=False
     )
+    product_name = db.Column(db.String(100), nullable=False)
     quantity_grams = db.Column(db.Integer, nullable=False)
     unit_price = db.Column(db.Numeric(10, 2), nullable=False)
     line_total = db.Column(db.Numeric(10, 2), nullable=False)
@@ -228,12 +270,31 @@ def get_products_by_shop(shop_id):
     ).all()
 
 
+def get_all_products_for_shop(shop_id):
+
+    return Product.query.filter_by(
+        shop_id=shop_id
+    ).order_by(
+        Product.category,
+        Product.name,
+        Product.id
+    ).all()
+
+
 def get_product_by_id_and_shop(product_id, shop_id):
 
     return Product.query.filter_by(
         id=product_id,
         shop_id=shop_id,
         active=True
+    ).first()
+
+
+def get_product_by_id_for_shop_any_status(product_id, shop_id):
+
+    return Product.query.filter_by(
+        id=product_id,
+        shop_id=shop_id
     ).first()
 
 
@@ -342,136 +403,230 @@ def get_shop_by_subdomain(subdomain):
     }
 
 
+def _order_eager_options():
+    return (
+        selectinload(Order.customer),
+        selectinload(Order.items),
+    )
+
+
+def _paginate_orders_where(conditions, page=1, per_page=ORDERS_PER_PAGE):
+    safe_page = page if isinstance(page, int) and page >= 1 else 1
+    safe_per_page = per_page if isinstance(per_page, int) and per_page >= 1 else ORDERS_PER_PAGE
+
+    total_count = db.session.execute(
+        select(func.count(Order.id)).where(*conditions)
+    ).scalar_one()
+    total_pages = max(1, math.ceil(total_count / safe_per_page))
+    items = db.session.scalars(
+        select(Order)
+        .where(*conditions)
+        .options(*_order_eager_options())
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .limit(safe_per_page)
+        .offset((safe_page - 1) * safe_per_page)
+    ).all()
+    return items, total_count, total_pages
+
+
 def get_order_by_number(order_number, shop_id):
 
-    return Order.query.filter_by(
-        order_number=order_number,
-        shop_id=shop_id
-    ).first()
+    return (
+        Order.query
+        .options(*_order_eager_options())
+        .filter_by(order_number=order_number, shop_id=shop_id)
+        .first()
+    )
 
 
 def get_order_by_checkout_key(shop_id, checkout_key):
-    return Order.query.filter_by(
-        shop_id=shop_id,
-        checkout_key=checkout_key
-    ).first()
+    return (
+        Order.query
+        .options(*_order_eager_options())
+        .filter_by(shop_id=shop_id, checkout_key=checkout_key)
+        .first()
+    )
+
+
+def get_order_by_tracking_token(shop_id, tracking_token):
+    if (
+        not isinstance(tracking_token, str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", tracking_token)
+    ):
+        return None
+    return (
+        Order.query
+        .options(selectinload(Order.items))
+        .filter_by(shop_id=shop_id, tracking_token=tracking_token)
+        .first()
+    )
+
+
+def get_orders_page_for_shop(
+    shop_id,
+    status_filter=None,
+    start=None,
+    end=None,
+    page=1,
+    per_page=ORDERS_PER_PAGE,
+):
+    conditions = [Order.shop_id == shop_id]
+    if status_filter:
+        conditions.append(Order.status == status_filter)
+    if start is not None and end is not None:
+        conditions.extend((Order.created_at >= start, Order.created_at < end))
+    return _paginate_orders_where(conditions, page=page, per_page=per_page)
+
+
+def get_current_orders_page_for_shop(shop_id, page=1, per_page=ORDERS_PER_PAGE):
+    conditions = [
+        Order.shop_id == shop_id,
+        Order.status.notin_(TERMINAL_ORDER_STATUSES),
+    ]
+    return _paginate_orders_where(conditions, page=page, per_page=per_page)
+
+
+def escape_like_pattern(term):
+    """Escape backslash, % and _ so substring search treats them as literals."""
+    return (
+        term
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
+def get_customer_orders_page(shop_id, name, page=1, per_page=ORDERS_PER_PAGE):
+    pattern = f"%{escape_like_pattern(name)}%"
+    conditions = [
+        Order.shop_id == shop_id,
+        Order.customer_name.ilike(pattern, escape="\\"),
+    ]
+    return _paginate_orders_where(conditions, page=page, per_page=per_page)
 
 
 def get_all_orders_for_shop(shop_id):
 
-    return Order.query.filter_by(
-        shop_id=shop_id
-    ).order_by(
-        Order.created_at.desc()
-    ).all()
+    return (
+        Order.query
+        .options(*_order_eager_options())
+        .filter_by(shop_id=shop_id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .all()
+    )
 
 
 def get_today_orders_for_shop(shop_id, start, end):
 
-    return Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.created_at >= start,
-        Order.created_at < end
-    ).order_by(
-        Order.created_at.desc()
-    ).all()
+    return (
+        Order.query
+        .options(*_order_eager_options())
+        .filter(
+            Order.shop_id == shop_id,
+            Order.created_at >= start,
+            Order.created_at < end,
+        )
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .all()
+    )
 
 
 def get_current_orders_for_shop(shop_id):
-    return Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.status.notin_(["Delivered", "Cancelled"])
-    ).order_by(
-        Order.created_at.desc()
-    ).all()
+    return (
+        Order.query
+        .options(*_order_eager_options())
+        .filter(
+            Order.shop_id == shop_id,
+            Order.status.notin_(TERMINAL_ORDER_STATUSES),
+        )
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .all()
+    )
 
 
 def get_today_order_count_for_shop(shop_id, start, end):
-    return Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.created_at >= start,
-        Order.created_at < end
-    ).count()
+    return db.session.execute(
+        select(func.count(Order.id)).where(
+            Order.shop_id == shop_id,
+            Order.created_at >= start,
+            Order.created_at < end,
+            Order.status != "Cancelled",
+        )
+    ).scalar_one()
 
 
 def get_today_sales_for_shop(shop_id, start, end):
-    orders = Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.created_at >= start,
-        Order.created_at < end,
-        Order.status.in_([
-            "Confirmed",
-            "Preparing",
-            "Ready",
-            "Out for Delivery",
-            "Delivered"
-        ])
-    ).all()
-
-    return sum(
-        (order.total for order in orders),
-        Decimal("0.00")
-    )
+    result = db.session.execute(
+        select(func.coalesce(func.sum(Order.total), Decimal("0.00"))).where(
+            Order.shop_id == shop_id,
+            Order.created_at >= start,
+            Order.created_at < end,
+            Order.status.in_(COUNTABLE_SALES_STATUSES),
+        )
+    ).scalar_one()
+    return Decimal(str(result)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def get_today_items_sold_for_shop(shop_id, start, end):
-    orders = Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.created_at >= start,
-        Order.created_at < end
+    rows = db.session.execute(
+        select(
+            func.lower(Product.category),
+            func.coalesce(func.sum(OrderItem.quantity_grams), 0),
+        )
+        .join(Order, OrderItem.order_id == Order.id)
+        .join(Product, OrderItem.product_id == Product.id)
+        .where(
+            Order.shop_id == shop_id,
+            Order.created_at >= start,
+            Order.created_at < end,
+            Order.status.in_(COUNTABLE_SALES_STATUSES),
+        )
+        .group_by(func.lower(Product.category))
     ).all()
 
-    chicken_grams = 0
-    mutton_grams = 0
-
-    for order in orders:
-        for item in order.items:
-            category = item.product.category.lower()
-
-            if category == "chicken":
-                chicken_grams += item.quantity_grams
-            elif category == "mutton":
-                mutton_grams += item.quantity_grams
-
-    return chicken_grams, mutton_grams
+    totals = {category: int(grams) for category, grams in rows}
+    return totals.get("chicken", 0), totals.get("mutton", 0)
 
 
 def get_today_average_order_value_for_shop(shop_id, start, end):
-    orders = Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.created_at >= start,
-        Order.created_at < end
-    ).all()
-
-    if not orders:
+    count, total = db.session.execute(
+        select(
+            func.count(Order.id),
+            func.coalesce(func.sum(Order.total), Decimal("0.00")),
+        ).where(
+            Order.shop_id == shop_id,
+            Order.created_at >= start,
+            Order.created_at < end,
+            Order.status.in_(COUNTABLE_SALES_STATUSES),
+        )
+    ).one()
+    if not count:
         return Decimal("0.00")
-
-    total = sum(
-        (order.total for order in orders),
-        Decimal("0.00")
+    return (Decimal(str(total)) / Decimal(count)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
     )
-
-    return total / len(orders)
 
 
 def get_today_product_sales_for_shop(shop_id, start, end):
-    orders = Order.query.filter(
-        Order.shop_id == shop_id,
-        Order.created_at >= start,
-        Order.created_at < end
+    rows = db.session.execute(
+        select(
+            OrderItem.product_name,
+            func.coalesce(func.sum(OrderItem.quantity_grams), 0),
+        )
+        .join(Order, OrderItem.order_id == Order.id)
+        .where(
+            Order.shop_id == shop_id,
+            Order.created_at >= start,
+            Order.created_at < end,
+            Order.status.in_(COUNTABLE_SALES_STATUSES),
+        )
+        .group_by(OrderItem.product_name)
+        .order_by(
+            func.sum(OrderItem.quantity_grams).desc(),
+            OrderItem.product_name.asc(),
+        )
     ).all()
-
-    product_sales = {}
-
-    for order in orders:
-        for item in order.items:
-            product_name = item.product.name
-            product_sales[product_name] = (
-                product_sales.get(product_name, 0)
-                + item.quantity_grams
-            )
-
-    return product_sales
+    return {product_name: int(grams) for product_name, grams in rows}
 
 
 def update_order_status_for_shop(order_number, shop_id, new_status):
@@ -490,14 +645,35 @@ def update_order_status_for_shop(order_number, shop_id, new_status):
 
 
 def get_orders_by_customer_name(shop_id, name):
-
+    pattern = f"%{escape_like_pattern(name)}%"
     return (
         Order.query
-        .join(Customer)
+        .options(*_order_eager_options())
         .filter(
             Order.shop_id == shop_id,
-            Customer.name.ilike(name)
+            Order.customer_name.ilike(pattern, escape="\\")
         )
-        .order_by(Order.created_at.desc())
+        .order_by(Order.created_at.desc(), Order.id.desc())
         .all()
     )
+
+
+@event.listens_for(Session, "before_flush")
+def _populate_order_snapshot_defaults(session, _flush_context, _instances):
+    """Fill order snapshot columns and tracking token when ORM rows omit them."""
+    for obj in session.new:
+        if isinstance(obj, Order):
+            if not obj.tracking_token:
+                obj.tracking_token = secrets.token_urlsafe(32)
+            if not obj.customer_name:
+                customer = obj.customer
+                if customer is None and obj.customer_id is not None:
+                    customer = session.get(Customer, obj.customer_id)
+                if customer is not None:
+                    obj.customer_name = customer.name
+        elif isinstance(obj, OrderItem) and not obj.product_name:
+            product = obj.product
+            if product is None and obj.product_id is not None:
+                product = session.get(Product, obj.product_id)
+            if product is not None:
+                obj.product_name = product.name

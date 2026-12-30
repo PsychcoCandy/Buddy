@@ -1,36 +1,8 @@
-<!DOCTYPE html>
-<html>
+{% extends "customer_base.html" %}
 
-<head>
-    <title>{{ shop.shop_name }}</title>
+{% block title %}{{ shop.shop_name }}{% endblock %}
 
-    <link
-        rel="stylesheet"
-        href="{{ url_for('static', filename='style.css') }}"
-    >
-
-</head>
-
-<body>
-
-    <nav class="navbar">
-
-        <a class="brand" href="{{ customer_urls.home }}">
-            {{ shop.shop_name }}
-        </a>
-
-        <div class="nav-links">
-
-            <a href="{{ customer_urls.menu }}">Menu</a>
-            <a href="{{ customer_urls.cart }}">Cart</a>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/orders">Orders</a>
-            <a href="/search-order">Search Orders</a>
-            <a href="/current-orders">Current Orders</a>
-
-        </div>
-
-    </nav>
+{% block content %}
 
     <h1>
         Welcome to {{ shop.shop_name }}!
@@ -45,9 +17,15 @@
             {% for product in products %}
 
                 <div class="product-card">
+                    <img
+                        class="product-photo"
+                        src="{{ product_photo_url(product) }}"
+                        alt="{{ product.name }}"
+                        loading="lazy"
+                    >
                     <h2>{{ product.name }}</h2>
                     <p>{{ product.category }}</p>
-                    <p>₹{{ product.price_per_kg }}/kg</p>
+                    <p>₹{{ product.price | money }}/kg</p>
                 </div>
 
             {% endfor %}
@@ -76,6 +54,4 @@
 
     </div>
 
-</body>
-
-</html>
+{% endblock %}

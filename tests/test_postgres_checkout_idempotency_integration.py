@@ -392,6 +392,7 @@ def submit_checkout(client, checkout_key, csrf_token):
         data={
             "name": "Postgres Customer",
             "phone": "9876543210",
+            "fulfillment_type": "pickup",
             "checkout_key": checkout_key,
             "csrf_token": csrf_token
         }

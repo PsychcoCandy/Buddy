@@ -21,7 +21,7 @@ os.environ["SESSION_COOKIE_SECURE"] = "false"
 
 from database import Product, Shop, User, ShoppingCart, ShoppingCartItem, db
 from web_app import (
-    BROWSER_ID_COOKIE_NAME, app as buddy_app, signed_browser_identity
+    BROWSER_ID_COOKIE_NAME, app as buddy_app, rate_limiter, signed_browser_identity
 )
 
 
@@ -32,8 +32,11 @@ def app():
 
 
 @pytest.fixture(autouse=True)
-def isolated_database(app):
+def isolated_database(app, tmp_path):
     """Create and remove test data exclusively in the in-memory SQLite DB."""
+    previous_upload_folder = app.config.get("UPLOAD_FOLDER")
+    app.config["UPLOAD_FOLDER"] = str(tmp_path / "uploads")
+    rate_limiter.clear()
     with app.app_context():
         assert str(db.engine.url).startswith("sqlite")
         db.drop_all()
@@ -71,6 +74,8 @@ def isolated_database(app):
 
     yield
 
+    rate_limiter.clear()
+    app.config["UPLOAD_FOLDER"] = previous_upload_folder
     with app.app_context():
         db.session.remove()
         db.drop_all()

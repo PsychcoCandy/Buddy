@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }}{% endblock %}
+
+{% block navbar %}
+    {% if customer_urls and shop %}
+        <nav class="navbar">
+            <a class="brand" href="{{ customer_urls.home }}">
+                {{ shop.shop_name }}
+            </a>
+            <div class="nav-links">
+                <a href="{{ customer_urls.home }}">Home</a>
+                <a href="{{ customer_urls.menu }}">Menu</a>
+                <a href="{{ customer_urls.cart }}">Cart</a>
+            </div>
+        </nav>
+    {% elif current_user and not is_customer_page %}
+        <nav class="navbar">
+            <a class="brand" href="/dashboard">BUDDY</a>
+            <div class="nav-links">
+                <a href="/dashboard">Dashboard</a>
+                <a href="/orders">Orders</a>
+                <a href="/current-orders">Current Orders</a>
+                <a href="/search-order">Search Orders</a>
+                {% if current_user.role == 'owner' %}
+                    <a href="/products">Products</a>
+                {% endif %}
+                <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit">Logout</button>
+                </form>
+            </div>
+        </nav>
+    {% else %}
+        <nav class="navbar">
+            <span class="brand">BUDDY</span>
+        </nav>
+    {% endif %}
+{% endblock %}
+
+{% block content %}
+    <main class="checkout-card error-card" role="alert">
+        <h1>{{ title }}</h1>
+        <p>{{ message }}</p>
+        {% if request_id %}
+            <p class="error-request-id">Request ID: <code>{{ request_id }}</code></p>
+        {% endif %}
+        {% if action_url and action_label %}
+            <p>
+                <a href="{{ action_url }}">{{ action_label }}</a>
+            </p>
+        {% endif %}
+    </main>
+{% endblock %}

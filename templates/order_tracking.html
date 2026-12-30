@@ -1,0 +1,47 @@
+{% extends "customer_base.html" %}
+
+{% block title %}{{ shop.shop_name if shop else "Buddy" }} - Order Status{% endblock %}
+
+{% block head_extra %}
+    <meta name="referrer" content="no-referrer">
+{% endblock %}
+
+{% block content %}
+
+    <h1>{{ shop.shop_name if shop else "Buddy" }}</h1>
+
+    <h2>Order Status</h2>
+
+    <div class="order-card">
+        <p>Order ID: <strong>#{{ order.order_number }}</strong></p>
+
+        <p>Placed: {{ order.created_at | local_datetime }}</p>
+
+        <p>Status: <strong>{{ format_order_status(order) }}</strong></p>
+
+        <p>Order Type: {{ format_fulfillment_type(order) }}</p>
+
+        {% if order.status == "Cancelled" and order.cancelled_at %}
+            <p>Cancelled At: {{ order.cancelled_at | local_datetime }}</p>
+        {% endif %}
+
+        <hr>
+
+        <h3>Items</h3>
+
+        {% for item in order.items %}
+            <p>
+                {{ item.product_name }}
+                — {{ item.quantity_grams }} g
+                — ₹{{ item.line_total | money }}
+            </p>
+        {% endfor %}
+
+        <hr>
+
+        <h3>Total: ₹{{ order.total | money }}</h3>
+    </div>
+
+    <a href="{{ customer_urls.menu }}">Back to Menu</a>
+
+{% endblock %}

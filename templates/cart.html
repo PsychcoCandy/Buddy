@@ -1,39 +1,8 @@
-<!DOCTYPE html>
+{% extends "customer_base.html" %}
 
-<html>
+{% block title %}{{ shop.shop_name if shop else "Buddy" }} - Cart{% endblock %}
 
-<head>
-    <title>{{ shop.shop_name if shop else "Buddy" }} - Cart</title>
-
-<link
-    rel="stylesheet"
-    href="{{ url_for('static', filename='style.css') }}"
->
-
-</head>
-
-<body>
-
-<nav class="navbar">
-
-    <a class="brand" href="{{ customer_urls.home }}">
-        {{ shop.shop_name }}
-    </a>
-
-    <div class="nav-links">
-
-        <a href="{{ customer_urls.home }}">Home</a>
-        <a href="{{ customer_urls.menu }}">Menu</a>
-        <a href="{{ customer_urls.cart }}">Cart</a>
-        <a href="/dashboard">Dashboard</a>
-        <a href="/orders">Orders</a>
-        <a href="/search-order">Search Orders</a>
-        <a href="/current-orders">Current Orders</a>
-
-    </div>
-
-</nav>
-
+{% block content %}
 
 <h1>
     {{ shop.shop_name }}
@@ -41,6 +10,11 @@
 
 <h2>Your Cart</h2>
 
+{% if form_error %}
+    <div class="notice-banner" role="alert">
+        <p>{{ form_error }}</p>
+    </div>
+{% endif %}
 
 {% if cart_items %}
 
@@ -56,12 +30,11 @@
 
             <p>
                 {% if item.is_available %}
-                    Price: ₹{{ "%.2f"|format(item.price) }}
+                    Price: ₹{{ item.price | money }}
                 {% else %}
                     This product is no longer available.
                 {% endif %}
             </p>
-
 
             <form
                 method="POST"
@@ -87,18 +60,17 @@
                 <input
                     type="number"
                     name="quantity"
-                    value="{{ item.quantity }}"
+                    value="{{ entered_quantity if error_product_id == item.product_id|string else item.quantity }}"
                     min="1"
                     max="100000"
                     required
                 >
 
-                <button type="submit" data-cart-submit disabled>
+                <button type="submit" data-cart-submit>
                     Update Quantity
                 </button>
 
             </form>
-
 
             <form
                 method="POST"
@@ -119,7 +91,7 @@
 
                 <input type="hidden" name="cart_revision" value="{{ cart_revision }}">
 
-                <button type="submit" data-cart-submit disabled>
+                <button type="submit" data-cart-submit>
                     Remove
                 </button>
 
@@ -131,15 +103,13 @@
 
     {% endfor %}
 
-
     <div class="cart-total">
 
         <h2>
-            Total: ₹{{ "%.2f"|format(total) }}
+            Total: ₹{{ total | money }}
         </h2>
 
     </div>
-
 
     {% if has_unavailable_items %}
         <p>Remove unavailable products before checkout.</p>
@@ -149,45 +119,20 @@
         </a>
     {% endif %}
 
-
-
 {% else %}
 
     <p>Your cart is empty.</p>
 
 {% endif %}
 
-
 <a href="{{ customer_urls.menu }}">
     Continue Shopping
 </a>
 
-<p id="cart-bootstrap-status" aria-live="polite">Preparing cart…</p>
-<script>
-(() => {
-    const controls = document.querySelectorAll('[data-cart-submit]');
-    const status = document.getElementById('cart-bootstrap-status');
-    const fail = message => { status.textContent = message; };
-    const bootstrap = async () => {
-        const response = await fetch('/cart-bootstrap', {
-            method: 'POST', credentials: 'same-origin',
-            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: new URLSearchParams({csrf_token: '{{ csrf_token }}'})
-        });
-        if (!response.ok) throw new Error('bootstrap failed');
-        controls.forEach(control => { control.disabled = false; });
-        status.textContent = '';
-    };
-    if (!navigator.locks) {
-        fail('Your browser cannot safely prepare a cart. Please use a current browser.');
-        return;
-    }
-    navigator.locks.request('buddy-cart-bootstrap', bootstrap).catch(() =>
-        fail('Unable to prepare your cart. Please refresh and try again.')
-    );
-})();
-</script>
+<p id="cart-bootstrap-status" data-csrf-token="{{ csrf_token }}" aria-live="polite"></p>
 
-</body>
+{% endblock %}
 
-</html>
+{% block scripts %}
+<script src="{{ url_for('static', filename='cart.js') }}" defer></script>
+{% endblock %}

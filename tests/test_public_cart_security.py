@@ -75,8 +75,8 @@ def test_public_state_changing_routes_reject_missing_or_invalid_csrf(
 
     assert missing.status_code == 400
     assert invalid.status_code == 400
-    assert missing.data == b"Bad request."
-    assert invalid.data == b"Bad request."
+    assert b"refresh and try again" in missing.data.lower()
+    assert b"refresh and try again" in invalid.data.lower()
 
 
 def test_public_cart_mutations_accept_valid_csrf_and_ignore_client_price(
@@ -169,7 +169,7 @@ def test_invalid_or_excessive_quantities_are_rejected(
     )
 
     assert response.status_code == 400
-    assert response.data == b"Invalid quantity."
+    assert b"Invalid quantity." in response.data
 
 
 @pytest.mark.parametrize("quantity", ["0", "-1", "1.5", "abc", "100001"])
@@ -187,7 +187,7 @@ def test_invalid_or_excessive_cart_updates_are_rejected(
     )
 
     assert response.status_code == 400
-    assert response.data == b"Invalid quantity."
+    assert b"Invalid quantity." in response.data
     with client.session_transaction() as session:
         cart_id = session["cart_id"]
     with buddy_app.app_context():
@@ -242,23 +242,34 @@ def test_cross_shop_cart_cannot_be_viewed_mutated_or_checked_out(
     beta_shop_id, beta_product_id = add_second_shop(app)
     set_cart(alpha_shop_id, alpha_product_id)
 
+    # Visiting Shop Beta sees Beta's empty cart, never Alpha's items.
     cart = client.get("/shop/beta/cart")
+    assert cart.status_code == 200
+    assert b"Test Chicken" not in cart.data
+    assert b"Your cart is empty." in cart.data
+
+    # Adding to Beta creates a separate cart for Beta without touching Alpha's cart.
     add = public_post(
         client,
         "/shop/beta/add-to-cart",
         public_csrf_token,
-        {"product_id": str(beta_product_id), "quantity": "500"}
+        {"product_id": str(beta_product_id), "quantity": "500", "cart_revision": "0"},
     )
+    assert add.status_code == 302
+
+    # Placing a Beta order without a Beta checkout key still fails and creates 0 Beta orders.
     checkout = public_post(
         client,
         "/shop/beta/place-order",
         public_csrf_token,
-        {"name": "Test Customer", "phone": "9876543210"}
+        {"name": "Test Customer", "phone": "9876543210", "fulfillment_type": "pickup"},
     )
-
-    assert cart.status_code == 400
-    assert add.status_code == 400
     assert checkout.status_code == 400
+
+    alpha_cart = client.get("/shop/alpha/cart")
+    assert alpha_cart.status_code == 200
+    assert b"Test Chicken" in alpha_cart.data
+    assert b"Beta Chicken" not in alpha_cart.data
     with app.app_context():
         assert Order.query.filter_by(shop_id=beta_shop_id).count() == 0
 
@@ -292,7 +303,7 @@ def test_invalid_customer_details_preserve_cart(
     )
 
     assert response.status_code == 400
-    assert response.data == message
+    assert message in response.data
     with client.session_transaction() as session:
         cart_id = session["cart_id"]
     with app.app_context():

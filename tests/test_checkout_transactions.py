@@ -13,19 +13,26 @@ def place_order(
     subdomain="alpha",
     name="Test Customer",
     phone="9876543210",
-    checkout_key=None
+    checkout_key=None,
+    fulfillment_type="pickup",
+    delivery_address=None
 ):
     if checkout_key is None:
         checkout_key = prepare_checkout(client, subdomain)
 
+    data = {
+        "name": name,
+        "phone": phone,
+        "fulfillment_type": fulfillment_type,
+        "csrf_token": csrf_token,
+        "checkout_key": checkout_key
+    }
+    if delivery_address is not None:
+        data["delivery_address"] = delivery_address
+
     return client.post(
         f"/shop/{subdomain}/place-order",
-        data={
-            "name": name,
-            "phone": phone,
-            "csrf_token": csrf_token,
-            "checkout_key": checkout_key
-        }
+        data=data
     )
 
 
@@ -96,9 +103,9 @@ def test_missing_or_mismatched_checkout_key_is_rejected(
     )
 
     assert missing.status_code == 400
-    assert missing.data == b"Invalid checkout."
+    assert b"Invalid checkout." in missing.data
     assert mismatched.status_code == 400
-    assert mismatched.data == b"Invalid checkout."
+    assert b"Invalid checkout." in mismatched.data
     with app.app_context():
         assert Order.query.count() == 0
 
@@ -172,7 +179,7 @@ def test_checkout_key_cannot_be_reused_for_another_shop(
     )
 
     assert response.status_code == 400
-    assert response.data == b"Invalid checkout."
+    assert b"Invalid checkout." in response.data
     with app.app_context():
         assert Order.query.count() == 0
 

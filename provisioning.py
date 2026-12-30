@@ -1,7 +1,6 @@
 """Validation and transactional setup for Buddy shops and initial owners."""
 
 from dataclasses import dataclass
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import re
 
@@ -9,7 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash
 
-from database import db, Product, Shop, User
+from database import db, Product, Shop, User, utc_now
 
 
 SUBDOMAIN_PATTERN = re.compile(
@@ -183,7 +182,7 @@ def _new_owner(shop_id, owner_details):
         password_hash=owner_details.password_hash,
         role="owner",
         active=True,
-        created_at=datetime.now()
+        created_at=utc_now()
     )
 
 
@@ -205,7 +204,7 @@ def provision_shop(shop_details, products, owner_details):
                 phone=shop_details.phone,
                 address=shop_details.address,
                 active=False,
-                created_at=datetime.now()
+                created_at=utc_now()
             )
             db.session.add(shop)
             db.session.flush()
@@ -217,7 +216,7 @@ def provision_shop(shop_details, products, owner_details):
                     category=product.category,
                     price=product.price,
                     active=True,
-                    created_at=datetime.now()
+                    created_at=utc_now()
                 ))
 
             db.session.add(_new_owner(shop.id, owner_details))

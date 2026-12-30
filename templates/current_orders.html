@@ -1,108 +1,147 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Current Orders - Buddy</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
+{% extends "staff_base.html" %}
+{% from "staff_base.html" import render_pagination %}
 
-<body>
+{% block title %}Current Orders - Buddy{% endblock %}
 
-<nav class="navbar">
+{% block content %}
 
-        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
+<div class="container" id="current-orders-root" data-csrf-token="{{ csrf_token }}" data-page="{{ page }}">
 
-        <div class="nav-links">
+    <div class="current-orders-header">
+        <h2>Current Orders</h2>
 
-            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
-            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
-            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/orders">Orders</a>
-            <a href="/search-order">Search Orders</a>
-            <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit">Logout</button>
-            </form>
-
+        <div class="current-orders-controls">
+            <button type="button" id="enable-sound-btn" aria-pressed="false">
+                Enable Sound Alerts
+            </button>
+            <span id="sound-status" class="sound-status">Sound alerts off</span>
         </div>
+    </div>
 
-    </nav>
+    {% with messages = get_flashed_messages() %}
+        {% if messages %}
+            <div class="flash-message">
+                {% for message in messages %}
+                    <p>{{ message }}</p>
+                {% endfor %}
+            </div>
+        {% endif %}
+    {% endwith %}
 
-<div class="container">
+    <div id="live-update-warning" class="notice-banner" role="alert" hidden>
+        Live order updates stopped working. Check your connection or refresh the page.
+    </div>
 
-    <h2>Current Orders</h2>
+    <div id="current-orders-container">
 
     {% if orders %}
 
-        <div class="current-orders-grid">
+        <div class="current-orders-grid" id="current-orders-grid">
 
             {% for order in orders %}
 
-                <div class="current-order-card">
+                <div
+                    class="current-order-card{% if order.status == 'New' %} is-new-order{% endif %}"
+                    data-order-number="{{ order.order_number }}"
+                >
 
                     <div class="order-header">
                         <strong>#{{ order.order_number }}</strong>
-                        <span>{{ order.status }}</span>
+                        <span>
+                            {% if order.status == 'New' %}
+                                <span class="new-order-badge">NEW</span>
+                            {% endif %}
+                            {{ format_order_status(order) }}
+                        </span>
                     </div>
 
                     <div class="customer-name">
-                        {{ order.customer.name }}
+                        {{ order.customer_name }}
+                    </div>
+
+                    <div class="order-time">{{ order.created_at | local_datetime }}</div>
+
+                    <div class="order-fulfillment">
+                        <span>{{ format_fulfillment_type(order) }}</span>
+                        {% if order.delivery_address %}
+                            <div class="order-address">Address: {{ order.delivery_address }}</div>
+                        {% endif %}
                     </div>
 
                     <div class="order-items">
 
                         {% for item in order.items %}
                             <div>
-                                {{ item.product.name }} — {{ item.quantity_grams }}g
+                                {{ item.product_name }} — {{ item.quantity_grams }}g
                             </div>
                         {% endfor %}
 
                     </div>
 
                     <div class="order-total">
-                        ₹{{ order.total }}
+                        ₹{{ order.total | money }}
                     </div>
 
                     <div class="order-actions">
 
-                        {% for next_status in allowed_transitions.get(order.status, []) %}
+                        {% for next_status in allowed_next_statuses(order) %}
 
-                            <form method="POST" action="/update-status">
+                            {% if next_status == "Cancelled" %}
 
-                                <input
-                                    type="hidden"
-                                    name="csrf_token"
-                                    value="{{ csrf_token }}"
-                                >
+                                <details class="cancel-details">
+                                    <summary class="cancel-summary-btn">Cancel</summary>
+                                    <form method="POST" action="/update-status" class="cancel-form">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <input type="hidden" name="order_number" value="{{ order.order_number }}">
+                                        <input type="hidden" name="status" value="Cancelled">
+                                        <label for="cancel-reason-{{ order.order_number }}">Reason for cancellation:</label>
+                                        <input
+                                            type="text"
+                                            id="cancel-reason-{{ order.order_number }}"
+                                            name="cancellation_reason"
+                                            maxlength="500"
+                                            required
+                                            placeholder="Enter reason"
+                                        >
+                                        <button
+                                            type="submit"
+                                            class="cancel-confirm-btn"
+                                            onclick="return confirm('Are you sure you want to cancel this order?');"
+                                        >
+                                            Confirm Cancel
+                                        </button>
+                                    </form>
+                                </details>
 
-                                <input
-                                    type="hidden"
-                                    name="order_number"
-                                    value="{{ order.order_number }}"
-                                >
+                            {% else %}
 
-                                <input
-                                    type="hidden"
-                                    name="status"
-                                    value="{{ next_status }}"
-                                >
+                                <form method="POST" action="/update-status">
 
-                                <button
-                                    type="submit"
-                                    {% if next_status == "Cancelled" %}
-                                        onclick="return confirm('Are you sure you want to cancel this order?');"
-                                    {% endif %}
-                                >
-                                    {% if next_status == "Confirmed" %}
-                                        Confirm
-                                    {% elif next_status == "Cancelled" %}
-                                        Cancel
-                                    {% else %}
-                                        {{ next_status }}
-                                    {% endif %}
-                                </button>
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="{{ csrf_token }}"
+                                    >
 
-                            </form>
+                                    <input
+                                        type="hidden"
+                                        name="order_number"
+                                        value="{{ order.order_number }}"
+                                    >
+
+                                    <input
+                                        type="hidden"
+                                        name="status"
+                                        value="{{ next_status }}"
+                                    >
+
+                                    <button type="submit">
+                                        {{ status_action_label(order, next_status, compact=True) }}
+                                    </button>
+
+                                </form>
+
+                            {% endif %}
 
                         {% endfor %}
 
@@ -116,11 +155,275 @@
 
     {% else %}
 
-        <p>No current orders.</p>
+        <p id="no-current-orders">No current orders.</p>
 
     {% endif %}
 
+    </div>
+
+    {{ render_pagination("current_orders_page", page, total_pages, total_orders) }}
+
 </div>
 
-</body>
-</html>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+    const POLL_INTERVAL_MS = 15000;
+    const root = document.getElementById('current-orders-root');
+    const container = document.getElementById('current-orders-container');
+    const warningBanner = document.getElementById('live-update-warning');
+    const soundBtn = document.getElementById('enable-sound-btn');
+    const soundStatus = document.getElementById('sound-status');
+    const csrfToken = root.dataset.csrfToken || '';
+    const currentPage = root.dataset.page || '1';
+
+    const knownOrders = new Set(
+        Array.from(document.querySelectorAll('[data-order-number]'))
+            .map(el => Number(el.dataset.orderNumber))
+    );
+    const highlightedOrders = new Set();
+    let soundEnabled = false;
+    let audioCtx = null;
+
+    const ensureAudioContext = () => {
+        const AudioCtor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtor) return null;
+        if (!audioCtx) {
+            audioCtx = new AudioCtor();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+    };
+
+    const playAlertSound = () => {
+        if (!soundEnabled) return;
+        try {
+            const ctx = ensureAudioContext();
+            if (!ctx) return;
+            const now = ctx.currentTime;
+            [880, 1174.66].forEach((freq, idx) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+                gain.gain.setValueAtTime(0.15, now + idx * 0.14);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.18);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now + idx * 0.14);
+                osc.stop(now + idx * 0.14 + 0.2);
+            });
+        } catch (_err) {
+            // Audio playback is optional when browser policy or hardware blocks it.
+        }
+    };
+
+    soundBtn.addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        soundBtn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+        soundBtn.textContent = soundEnabled ? 'Disable Sound Alerts' : 'Enable Sound Alerts';
+        soundStatus.textContent = soundEnabled ? 'Sound alerts on' : 'Sound alerts off';
+        if (soundEnabled) {
+            ensureAudioContext();
+            playAlertSound();
+        }
+    });
+
+    const createHiddenInput = (name, value) => {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        return input;
+    };
+
+    const buildOrderCard = (order) => {
+        const card = document.createElement('div');
+        card.className = 'current-order-card';
+        if (order.status === 'New') {
+            card.classList.add('is-new-order');
+        }
+        if (highlightedOrders.has(order.order_number) && order.status === 'New') {
+            card.classList.add('new-order-highlight');
+        }
+        card.dataset.orderNumber = String(order.order_number);
+
+        const header = document.createElement('div');
+        header.className = 'order-header';
+        const numStrong = document.createElement('strong');
+        numStrong.textContent = `#${order.order_number}`;
+        const statusSpan = document.createElement('span');
+        if (order.status === 'New') {
+            const badge = document.createElement('span');
+            badge.className = 'new-order-badge';
+            badge.textContent = 'NEW';
+            statusSpan.appendChild(badge);
+            statusSpan.appendChild(document.createTextNode(' '));
+        }
+        statusSpan.appendChild(document.createTextNode(order.status_label));
+        header.appendChild(numStrong);
+        header.appendChild(statusSpan);
+        card.appendChild(header);
+
+        const custDiv = document.createElement('div');
+        custDiv.className = 'customer-name';
+        custDiv.textContent = order.customer_name;
+        card.appendChild(custDiv);
+
+        const timeDiv = document.createElement('div');
+        timeDiv.className = 'order-time';
+        timeDiv.textContent = order.created_at_display;
+        card.appendChild(timeDiv);
+
+        const fulfillDiv = document.createElement('div');
+        fulfillDiv.className = 'order-fulfillment';
+        const fulfillSpan = document.createElement('span');
+        fulfillSpan.textContent = order.fulfillment_label;
+        fulfillDiv.appendChild(fulfillSpan);
+        if (order.delivery_address) {
+            const addrDiv = document.createElement('div');
+            addrDiv.className = 'order-address';
+            addrDiv.textContent = `Address: ${order.delivery_address}`;
+            fulfillDiv.appendChild(addrDiv);
+        }
+        card.appendChild(fulfillDiv);
+
+        const itemsDiv = document.createElement('div');
+        itemsDiv.className = 'order-items';
+        order.items.forEach(item => {
+            const line = document.createElement('div');
+            line.textContent = `${item.product_name} — ${item.quantity_grams}g`;
+            itemsDiv.appendChild(line);
+        });
+        card.appendChild(itemsDiv);
+
+        const totalDiv = document.createElement('div');
+        totalDiv.className = 'order-total';
+        totalDiv.textContent = `₹${order.total}`;
+        card.appendChild(totalDiv);
+
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'order-actions';
+        order.actions.forEach(action => {
+            if (action.status === 'Cancelled') {
+                const details = document.createElement('details');
+                details.className = 'cancel-details';
+                const summary = document.createElement('summary');
+                summary.className = 'cancel-summary-btn';
+                summary.textContent = action.label;
+                details.appendChild(summary);
+
+                const form = document.createElement('form');
+                form.method = 'POST';
+                form.action = '/update-status';
+                form.className = 'cancel-form';
+                form.appendChild(createHiddenInput('csrf_token', csrfToken));
+                form.appendChild(createHiddenInput('order_number', String(order.order_number)));
+                form.appendChild(createHiddenInput('status', 'Cancelled'));
+
+                const label = document.createElement('label');
+                const inputId = `cancel-reason-${order.order_number}`;
+                label.setAttribute('for', inputId);
+                label.textContent = 'Reason for cancellation:';
+                form.appendChild(label);
+
+                const reasonInput = document.createElement('input');
+                reasonInput.type = 'text';
+                reasonInput.id = inputId;
+                reasonInput.name = 'cancellation_reason';
+                reasonInput.maxLength = 500;
+                reasonInput.required = true;
+                reasonInput.placeholder = 'Enter reason';
+                form.appendChild(reasonInput);
+
+                const btn = document.createElement('button');
+                btn.type = 'submit';
+                btn.className = 'cancel-confirm-btn';
+                btn.textContent = 'Confirm Cancel';
+                btn.addEventListener('click', (event) => {
+                    if (!window.confirm('Are you sure you want to cancel this order?')) {
+                        event.preventDefault();
+                    }
+                });
+                form.appendChild(btn);
+                details.appendChild(form);
+                actionsDiv.appendChild(details);
+                return;
+            }
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = '/update-status';
+            form.appendChild(createHiddenInput('csrf_token', csrfToken));
+            form.appendChild(createHiddenInput('order_number', String(order.order_number)));
+            form.appendChild(createHiddenInput('status', action.status));
+            const btn = document.createElement('button');
+            btn.type = 'submit';
+            btn.textContent = action.label;
+            form.appendChild(btn);
+            actionsDiv.appendChild(form);
+        });
+        card.appendChild(actionsDiv);
+
+        return card;
+    };
+
+    const renderOrders = (orders) => {
+        container.textContent = '';
+        if (!orders || orders.length === 0) {
+            const empty = document.createElement('p');
+            empty.id = 'no-current-orders';
+            empty.textContent = 'No current orders.';
+            container.appendChild(empty);
+            return;
+        }
+        const grid = document.createElement('div');
+        grid.className = 'current-orders-grid';
+        grid.id = 'current-orders-grid';
+        orders.forEach(order => {
+            grid.appendChild(buildOrderCard(order));
+        });
+        container.appendChild(grid);
+    };
+
+    const pollCurrentOrders = async () => {
+        try {
+            const response = await fetch(`/current-orders/data?page=${encodeURIComponent(currentPage)}`, {
+                credentials: 'same-origin',
+                headers: {'Accept': 'application/json'}
+            });
+            const contentType = response.headers.get('content-type') || '';
+            if (!response.ok || !contentType.includes('application/json')) {
+                throw new Error('Poll failed');
+            }
+            const data = await response.json();
+            if (!data || !Array.isArray(data.orders)) {
+                throw new Error('Invalid poll payload');
+            }
+
+            let foundNewArrival = false;
+            data.orders.forEach(order => {
+                if (!knownOrders.has(order.order_number)) {
+                    knownOrders.add(order.order_number);
+                    highlightedOrders.add(order.order_number);
+                    foundNewArrival = true;
+                }
+            });
+
+            warningBanner.hidden = true;
+            renderOrders(data.orders);
+            if (foundNewArrival) {
+                playAlertSound();
+            }
+        } catch (_err) {
+            warningBanner.hidden = false;
+        }
+    };
+
+    setInterval(pollCurrentOrders, POLL_INTERVAL_MS);
+})();
+</script>
+{% endblock %}

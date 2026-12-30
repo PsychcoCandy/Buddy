@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block title %}Buddy - Staff{% endblock %}
+
+{% macro render_pagination(endpoint, page, total_pages, total_orders, extra_params=None) %}
+    {% if total_pages > 1 or page > 1 %}
+        <nav class="pagination" aria-label="Order pagination">
+            {% set params = extra_params or {} %}
+            {% if page > 1 %}
+                <a class="pagination-link" href="{{ url_for(endpoint, page=page - 1, **params) }}">Previous</a>
+            {% endif %}
+            <span class="pagination-info">Page {{ page }} of {{ total_pages }} ({{ total_orders }} orders)</span>
+            {% if page < total_pages %}
+                <a class="pagination-link" href="{{ url_for(endpoint, page=page + 1, **params) }}">Next</a>
+            {% endif %}
+        </nav>
+    {% endif %}
+{% endmacro %}
+
+{% block navbar %}
+    <nav class="navbar">
+
+        <a class="brand" href="/dashboard">BUDDY</a>
+
+        <div class="nav-links">
+            <a href="/dashboard">Dashboard</a>
+            <a href="/orders">Orders</a>
+            <a href="/current-orders">Current Orders</a>
+            <a href="/search-order">Search Orders</a>
+            {% if current_user and current_user.role == 'owner' %}
+                <a href="/products">Products</a>
+            {% endif %}
+            <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit">Logout</button>
+            </form>
+        </div>
+
+    </nav>
+{% endblock %}

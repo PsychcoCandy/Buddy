@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" width="320" height="200" role="img" aria-label="No product photo">
+  <rect width="320" height="200" fill="#f3f4f6"/>
+  <rect x="16" y="16" width="288" height="168" rx="12" fill="#e5e7eb" stroke="#d1d5db" stroke-width="2"/>
+  <circle cx="160" cy="84" r="24" fill="#d1d5db"/>
+  <path d="M110 142 L144 106 L168 128 L186 112 L212 142 Z" fill="#9ca3af"/>
+  <text x="160" y="168" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#6b7280">No Photo</text>
+</svg>

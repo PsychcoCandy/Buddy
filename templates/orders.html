@@ -1,41 +1,11 @@
-<!DOCTYPE html>
-<html>
+{% extends "staff_base.html" %}
+{% from "staff_base.html" import render_pagination %}
 
-<head>
+{% block title %}Buddy - Orders{% endblock %}
 
-    <title>Buddy - Orders</title>
+{% block content %}
 
-    <link
-        rel="stylesheet"
-        href="{{ url_for('static', filename='style.css') }}"
-    >
-
-</head>
-
-<body>
-
-    <nav class="navbar">
-
-        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
-
-        <div class="nav-links">
-
-            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
-            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
-            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/search-order">Search Orders</a>
-            <a href="/current-orders">Current Orders</a>
-            <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit">Logout</button>
-            </form>
-
-        </div>
-
-    </nav>
-
-    <h1>Buddy</h1>
+    <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
 
     <h2>All Orders</h2>
 
@@ -73,40 +43,12 @@
             All
         </a>
 
-        <a href="/orders?status=New"
-           class="{% if status_filter == 'New' %}active{% endif %}">
-            New
-        </a>
-
-        <a href="/orders?status=Confirmed"
-           class="{% if status_filter == 'Confirmed' %}active{% endif %}">
-            Confirmed
-        </a>
-
-        <a href="/orders?status=Preparing"
-           class="{% if status_filter == 'Preparing' %}active{% endif %}">
-            Preparing
-        </a>
-
-        <a href="/orders?status=Ready"
-           class="{% if status_filter == 'Ready' %}active{% endif %}">
-            Ready
-        </a>
-
-        <a href="/orders?status=Out for Delivery"
-           class="{% if status_filter == 'Out for Delivery' %}active{% endif %}">
-            Out for Delivery
-        </a>
-
-        <a href="/orders?status=Delivered"
-           class="{% if status_filter == 'Delivered' %}active{% endif %}">
-            Delivered
-        </a>
-
-        <a href="/orders?status=Cancelled"
-           class="{% if status_filter == 'Cancelled' %}active{% endif %}">
-            Cancelled
-        </a>
+        {% for status in order_statuses %}
+            <a href="/orders?status={{ status | urlencode }}"
+               class="{% if status_filter == status %}active{% endif %}">
+                {{ status }}
+            </a>
+        {% endfor %}
 
     </div>
 
@@ -123,7 +65,11 @@
                 </h3>
 
                 <p>
-                    Customer: {{ order.customer.name }}
+                    Customer: {{ order.customer_name }}
+                </p>
+
+                <p>
+                    Placed: {{ order.created_at | local_datetime }}
                 </p>
 
                 <p>
@@ -132,13 +78,34 @@
 
                 <p>
                     Status:
-                    <strong>{{ order.status }}</strong>
+                    <strong>{{ format_order_status(order) }}</strong>
                 </p>
+
+                <p>
+                    Order Type: {{ format_fulfillment_type(order) }}
+                </p>
+
+                {% if order.delivery_address %}
+                    <p class="order-address">
+                        Delivery Address: {{ order.delivery_address }}
+                    </p>
+                {% endif %}
+
+                {% if order.status == "Cancelled" and order.cancellation_reason %}
+                    <p class="order-address">
+                        Cancellation Reason: {{ order.cancellation_reason }}
+                    </p>
+                {% endif %}
+                {% if order.status == "Cancelled" and order.cancelled_at %}
+                    <p>
+                        Cancelled At: {{ order.cancelled_at | local_datetime }}
+                    </p>
+                {% endif %}
 
                 {% for item in order.items %}
 
                     <p>
-                        {{ item.product.name }}
+                        {{ item.product_name }}
                         — {{ item.quantity_grams }} g
                     </p>
 
@@ -146,7 +113,7 @@
 
                 <p>
                     <strong>
-                        Total: ₹{{ "%.2f"|format(order.total) }}
+                        Total: ₹{{ order.total | money }}
                     </strong>
                 </p>
 
@@ -166,6 +133,6 @@
 
     {% endif %}
 
-</body>
+    {{ render_pagination("orders_page", page, total_pages, total_orders, {"status": status_filter, "date": date_filter}) }}
 
-</html>
+{% endblock %}

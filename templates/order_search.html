@@ -1,47 +1,22 @@
-<!DOCTYPE html>
-<html>
+{% extends "staff_base.html" %}
 
-<head>
+{% block title %}Buddy - Search Order{% endblock %}
 
-    <title>Buddy - Search Order</title>
+{% block content %}
 
-    <link
-        rel="stylesheet"
-        href="{{ url_for('static', filename='style.css') }}"
-    >
-
-</head>
-
-<body>
-
-    <nav class="navbar">
-
-        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
-
-        <div class="nav-links">
-
-            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
-            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
-            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/orders">Orders</a>
-            <a href="/current-orders">Current Orders</a>
-            <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit">Logout</button>
-            </form>
-
-        </div>
-
-    </nav>
-
-    <h1>Buddy</h1>
+    <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
 
     <h2>Search Orders</h2>
 
     <hr>
 
     <h3>Search by Order Number</h3>
+
+    {% if order_number_error %}
+        <div class="notice-banner" role="alert">
+            <p>{{ order_number_error }}</p>
+        </div>
+    {% endif %}
 
     <form method="POST" action="/search-order">
 
@@ -57,6 +32,7 @@
             type="number"
             name="order_number"
             min="1"
+            value="{{ order_number_value or '' }}"
             required
         >
 
@@ -69,6 +45,12 @@
     <hr>
 
     <h3>Search by Customer Name</h3>
+
+    {% if customer_name_error %}
+        <div class="notice-banner" role="alert">
+            <p>{{ customer_name_error }}</p>
+        </div>
+    {% endif %}
 
     <form method="POST" action="/search-customer">
 
@@ -83,6 +65,7 @@
         <input
             type="text"
             name="name"
+            value="{{ customer_name_value or '' }}"
             required
         >
 
@@ -96,6 +79,4 @@
 
     <a href="/dashboard">Back to Dashboard</a>
 
-</body>
-
-</html>
+{% endblock %}

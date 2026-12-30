@@ -1,0 +1,65 @@
+{% extends "staff_base.html" %}
+
+{% block title %}Buddy - Manage Products{% endblock %}
+
+{% block content %}
+
+    {% with messages = get_flashed_messages() %}
+        {% if messages %}
+            {% for message in messages %}
+                <div class="flash-message">
+                    <p>{{ message }}</p>
+                </div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <h1>{{ current_shop.name }}</h1>
+    <h2>Manage Products</h2>
+
+    <p>
+        <a href="{{ url_for('new_product_page') }}">Add New Product</a>
+    </p>
+
+    {% if products %}
+        <div class="product-grid">
+            {% for product in products %}
+                <div class="product-card">
+                    <img
+                        class="product-photo"
+                        src="{{ product_photo_url(product) }}"
+                        alt="{{ product.name }}"
+                        loading="lazy"
+                    >
+                    <h3>{{ product.name }}</h3>
+                    <p>{{ product.category }}</p>
+                    <p>₹{{ product.price | money }}/kg</p>
+                    <p>Status: {{ "In Stock" if product.active else "Out of Stock" }}</p>
+
+                    <p>
+                        <a href="{{ url_for('edit_product_page', product_id=product.id) }}">
+                            Edit Product
+                        </a>
+                    </p>
+
+                    <form
+                        method="POST"
+                        action="{{ url_for('toggle_product_stock', product_id=product.id) }}"
+                    >
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        {% if product.active %}
+                            <input type="hidden" name="stock_action" value="out_of_stock">
+                            <button type="submit">Mark Out of Stock</button>
+                        {% else %}
+                            <input type="hidden" name="stock_action" value="in_stock">
+                            <button type="submit">Mark In Stock</button>
+                        {% endif %}
+                    </form>
+                </div>
+            {% endfor %}
+        </div>
+    {% else %}
+        <p>No products yet.</p>
+    {% endif %}
+
+{% endblock %}

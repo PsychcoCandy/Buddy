@@ -15,6 +15,14 @@ variables in the deployment environment:
   as `example.com`. Leave it empty for path-based local development.
 - `SESSION_COOKIE_SECURE`: set to `true` behind HTTPS; local HTTP can use
   `false`.
+- `BUDDY_TRUSTED_PROXY_COUNT`: number of trusted reverse proxies immediately
+  in front of Buddy when reading `X-Forwarded-For` (`0` by default, which
+  ignores `X-Forwarded-For` and uses `REMOTE_ADDR`).
+- `BUDDY_TIMEZONE`: IANA time zone name used for local display and the
+  dashboard "today" boundary (default `Asia/Kolkata`). New timestamps are
+  stored in UTC.
+- `BUDDY_UPLOAD_DIR`: persistent directory outside git where uploaded product
+  photos are stored (default `uploads`).
 - `HOST` and `PORT`: only used when running `python web_app.py`; production
   should use the WSGI command below.
 
@@ -32,26 +40,47 @@ pip install -r requirements.txt
 
 ### Fresh database
 
-For a genuinely fresh database, initialize the current application schema:
+For a genuinely fresh database, run Alembic migrations to create the current application schema:
 
 ```sh
-python init_db.py --init-schema
+alembic upgrade head
 ```
 
-This uses SQLAlchemy `db.create_all()` to create missing tables. It is intended for initial setup, not for upgrading an existing database.
-
-### Existing database
+### Existing database (adopting Alembic without recreating tables)
 
 For an existing Buddy database, do not use `--init-schema` as a migration or upgrade mechanism.
 
-Review and apply the required SQL migrations in order, using a controlled migration process and a verified backup:
+1. Back up the database first using `scripts/backup_db.py`.
+2. Ensure the legacy SQL migrations `001` through `005` have already been applied in order (inspect the schema first so already-applied scripts are not rerun):
 
-1. `migrations/001_add_order_checkout_key.sql`
-2. `migrations/002_add_server_side_carts.sql`
+   1. `migrations/001_add_order_checkout_key.sql`
+   2. `migrations/002_add_server_side_carts.sql`
+   3. `migrations/003_add_order_fulfillment_snapshots_and_prices.sql`
+   4. `migrations/004_add_order_cancellation_details.sql`
+   5. `migrations/005_add_performance_indexes.sql`
+
+3. Stamp the Alembic baseline without recreating or dropping tables:
+
+   ```sh
+   alembic stamp 0001_baseline
+   ```
+
+4. Apply any subsequent Alembic revisions:
+
+   ```sh
+   alembic upgrade head
+   ```
 
 Validate the resulting schema before starting the updated application.
 
-Do not rerun a migration that has already been applied. Inspect the existing schema and determine which migrations are still required before proceeding.
+## Maintenance: Stale Cart Cleanup
+
+Remove shopping carts inactive for over 30 days along with their `shopping_cart_items` and `checkout_contexts` rows (orders and order items are never touched):
+
+```sh
+python scripts/cleanup_carts.py --days 30 --dry-run
+python scripts/cleanup_carts.py --days 30
+```
 
 ### Provision the first shop
 
@@ -96,3 +125,72 @@ compatibility.
 
 DNS, TLS, and the reverse proxy must route each shop hostname (typically via a
 wildcard record and certificate) to this WSGI application.
+
+## Backups and Restore
+
+Buddy provides `scripts/backup_db.py` to create compressed custom-format
+PostgreSQL archives (`--format=custom --no-owner --no-privileges`) without
+putting database credentials on the command line (it reads `DATABASE_URL` from
+the environment or `.env` and passes `PGPASSWORD` via subprocess environment).
+
+### Run a manual backup
+
+Ensure PostgreSQL client tools (`pg_dump` and `pg_restore`) are installed and on
+`PATH`, then run:
+
+```sh
+python scripts/backup_db.py --output-dir /var/backups/buddy --keep-days 14
+```
+
+Backups are written atomically to a `.tmp` file first and renamed to
+`buddy_backup_YYYYMMDDTHHMMSSZ.dump` only after `pg_dump` succeeds. Files older
+than `--keep-days` are pruned only after the new backup succeeds (use
+`--keep-days 0` to retain all backups).
+
+### Schedule automated backups
+
+On Linux (`cron`), run a daily backup during low traffic (example: 02:30 every
+day, storing archives outside the web root and retaining 14 days):
+
+```cron
+30 2 * * * cd /srv/buddy && /srv/buddy/venv/bin/python scripts/backup_db.py --output-dir /var/backups/buddy --keep-days 14 >> /var/log/buddy-backup.log 2>&1
+```
+
+On Windows (`Task Scheduler`), configure a daily task running:
+
+- **Program/script**: `C:\path\to\Buddy_app\venv\Scripts\python.exe`
+- **Arguments**: `scripts\backup_db.py --output-dir C:\backups\buddy --keep-days 14`
+- **Start in**: `C:\path\to\Buddy_app`
+
+Copy backups to off-site encrypted storage after each run, and test restores
+periodically on a separate database.
+
+### Verify and restore a backup
+
+1. Inspect the archive table of contents before restoring:
+
+   ```sh
+   pg_restore --list /var/backups/buddy/buddy_backup_20261230T210000Z.dump
+   ```
+
+2. Stop the running Buddy application processes so no new writes race with the
+   restore.
+
+3. Restore into a clean target database (recommended) or overwrite existing
+   Buddy tables with `--clean --if-exists`:
+
+   ```sh
+   PGPASSWORD="your-db-password" pg_restore \
+     --host=127.0.0.1 \
+     --port=5432 \
+     --username=buddy_user \
+     --dbname=buddy \
+     --clean \
+     --if-exists \
+     --no-owner \
+     --no-privileges \
+     /var/backups/buddy/buddy_backup_20261230T210000Z.dump
+   ```
+
+4. Check schema/row counts (`shops`, `orders`, `products`), verify migrations are
+   at the expected revision, and start Waitress again.

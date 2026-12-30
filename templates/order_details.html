@@ -1,40 +1,10 @@
-<!DOCTYPE html>
-<html>
+{% extends "staff_base.html" %}
 
-<head>
-    <title>Buddy - Order Details</title>
+{% block title %}Buddy - Order Details{% endblock %}
 
-    <link
-        rel="stylesheet"
-        href="{{ url_for('static', filename='style.css') }}"
-    >
+{% block content %}
 
-</head>
-
-<body>
-
-    <nav class="navbar">
-
-        <a class="brand" href="/shop/{{ current_shop.subdomain }}">BUDDY</a>
-
-        <div class="nav-links">
-
-            <a href="/shop/{{ current_shop.subdomain }}">Shop</a>
-            <a href="/shop/{{ current_shop.subdomain }}/menu">Shop Menu</a>
-            <a href="/shop/{{ current_shop.subdomain }}/cart">Shop Cart</a>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/orders">Orders</a>
-            <a href="/search-order">Search Orders</a>
-            <form method="POST" action="{{ url_for('logout') }}" onsubmit="return confirm('Are you sure you want to log out?');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit">Logout</button>
-            </form>
-
-        </div>
-
-    </nav>
-
-    <h1>Buddy</h1>
+    <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
 
     <h2>Order Details</h2>
 
@@ -42,10 +12,66 @@
         Order ID: {{ order.order_number }}
     </p>
 
+    <p>
+        Placed: {{ order.created_at | local_datetime }}
+    </p>
+
+    <p>
+        Status: {{ format_order_status(order) }}
+    </p>
+
+    <p>
+        Order Type: {{ format_fulfillment_type(order) }}
+    </p>
+
+    {% if order.delivery_address %}
+        <p class="order-address">
+            Delivery Address: {{ order.delivery_address }}
+        </p>
+    {% endif %}
+
+    {% if order.status == "Cancelled" and order.cancellation_reason %}
+        <p class="order-address">
+            Cancellation Reason: {{ order.cancellation_reason }}
+        </p>
+    {% endif %}
+    {% if order.status == "Cancelled" and order.cancelled_at %}
+        <p>
+            Cancelled At: {{ order.cancelled_at | local_datetime }}
+        </p>
+    {% endif %}
+
+    {% if "Cancelled" in allowed_next_statuses(order) %}
+        <details class="cancel-details">
+            <summary class="cancel-summary-btn">Cancel Order</summary>
+            <form method="POST" action="/update-status" class="cancel-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="order_number" value="{{ order.order_number }}">
+                <input type="hidden" name="status" value="Cancelled">
+                <label for="detail-cancel-reason">Reason for cancellation:</label>
+                <input
+                    type="text"
+                    id="detail-cancel-reason"
+                    name="cancellation_reason"
+                    maxlength="500"
+                    required
+                    placeholder="Enter reason"
+                >
+                <button
+                    type="submit"
+                    class="cancel-confirm-btn"
+                    onclick="return confirm('Are you sure you want to cancel this order?');"
+                >
+                    Confirm Cancel
+                </button>
+            </form>
+        </details>
+    {% endif %}
+
     <h3>Customer</h3>
 
     <p>
-        Name: {{ order.customer.name }}
+        Name: {{ order.customer_name }}
     </p>
 
     <p>
@@ -59,9 +85,9 @@
     {% for item in order.items %}
 
         <p>
-            {{ item.product.name }}
+            {{ item.product_name }}
             — {{ item.quantity_grams }} g
-            — ₹{{ "%.2f"|format(item.line_total) }}
+            — ₹{{ item.line_total | money }}
         </p>
 
     {% endfor %}
@@ -69,13 +95,11 @@
     <hr>
 
     <h3>
-        Total: ₹{{ "%.2f"|format(order.total) }}
+        Total: ₹{{ order.total | money }}
     </h3>
 
     <br>
 
     <a href="/orders">Back to Orders</a>
 
-</body>
-
-</html>
+{% endblock %}

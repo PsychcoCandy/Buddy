@@ -1,0 +1,804 @@
+﻿diff --git a/database.py b/database.py
+index f17067d..084f6a5 100644
+--- a/database.py
++++ b/database.py
+@@ -1,8 +1,16 @@
+ from flask_sqlalchemy import SQLAlchemy
++from sqlalchemy import UniqueConstraint, text
++from decimal import Decimal
+ 
+ db = SQLAlchemy()
+ 
+ 
++# PostgreSQL advisory locks are namespaced by two signed 32-bit integers. This
++# value is the ASCII-derived "BUDD" namespace reserved for Buddy checkout
++# serialization; the second value is the shop ID.
++BUDDY_CHECKOUT_LOCK_NAMESPACE = 1112884292
++
++
+ class Shop(db.Model):
+     __tablename__ = "shops"
+ 
+@@ -17,6 +25,27 @@ class Shop(db.Model):
+         nullable=False
+     )
+ 
++    users = db.relationship("User", back_populates="shop")
++
++
++class User(db.Model):
++    __tablename__ = "users"
++
++    id = db.Column(db.Integer, primary_key=True)
++    shop_id = db.Column(
++        db.Integer,
++        db.ForeignKey("shops.id"),
++        nullable=False
++    )
++    name = db.Column(db.String(100), nullable=False)
++    email = db.Column(db.String(150), nullable=False, unique=True)
++    password_hash = db.Column(db.Text, nullable=False)
++    role = db.Column(db.String(30), nullable=False)
++    active = db.Column(db.Boolean, nullable=False)
++    created_at = db.Column(db.DateTime, nullable=False)
++
++    shop = db.relationship("Shop", back_populates="users")
++
+ 
+ class Product(db.Model):
+     __tablename__ = "products"
+@@ -42,6 +71,78 @@ class Product(db.Model):
+         return float(self.price)
+ 
+ 
++class Customer(db.Model):
++    __tablename__ = "customers"
++    __table_args__ = (
++        UniqueConstraint("shop_id", "phone", name="uq_customers_shop_phone"),
++    )
++
++    id = db.Column(db.Integer, primary_key=True)
++    shop_id = db.Column(
++        db.Integer,
++        db.ForeignKey("shops.id"),
++        nullable=False
++    )
++    name = db.Column(db.String(100), nullable=False)
++    phone = db.Column(db.String(15), nullable=False)
++    created_at = db.Column(db.DateTime, nullable=False)
++
++    orders = db.relationship("Order", back_populates="customer")
++
++
++class Order(db.Model):
++    __tablename__ = "orders"
++    __table_args__ = (
++        UniqueConstraint(
++            "shop_id",
++            "order_number",
++            name="uq_orders_shop_order_number"
++        ),
++    )
++
++    id = db.Column(db.Integer, primary_key=True)
++    order_number = db.Column(db.Integer, nullable=False)
++    shop_id = db.Column(
++        db.Integer,
++        db.ForeignKey("shops.id"),
++        nullable=False
++    )
++    customer_id = db.Column(
++        db.Integer,
++        db.ForeignKey("customers.id"),
++        nullable=False
++    )
++    status = db.Column(db.String(50), nullable=False)
++    total = db.Column(db.Numeric(10, 2), nullable=False)
++    created_at = db.Column(db.DateTime, nullable=False)
++    updated_at = db.Column(db.DateTime, nullable=False)
++
++    customer = db.relationship("Customer", back_populates="orders")
++    items = db.relationship("OrderItem", back_populates="order")
++
++
++class OrderItem(db.Model):
++    __tablename__ = "order_items"
++
++    id = db.Column(db.Integer, primary_key=True)
++    order_id = db.Column(
++        db.Integer,
++        db.ForeignKey("orders.id"),
++        nullable=False
++    )
++    product_id = db.Column(
++        db.Integer,
++        db.ForeignKey("products.id"),
++        nullable=False
++    )
++    quantity_grams = db.Column(db.Integer, nullable=False)
++    unit_price = db.Column(db.Numeric(10, 2), nullable=False)
++    line_total = db.Column(db.Numeric(10, 2), nullable=False)
++
++    order = db.relationship("Order", back_populates="items")
++    product = db.relationship("Product")
++
++
+ def get_products_by_shop(shop_id):
+ 
+     return Product.query.filter_by(
+@@ -50,6 +151,105 @@ def get_products_by_shop(shop_id):
+     ).all()
+ 
+ 
++def get_product_by_id_and_shop(product_id, shop_id):
++
++    return Product.query.filter_by(
++        id=product_id,
++        shop_id=shop_id,
++        active=True
++    ).first()
++
++
++def get_active_user_by_email(email):
++
++    return (
++        User.query
++        .join(Shop)
++        .filter(
++            User.email == email.strip().lower(),
++            User.active.is_(True),
++            Shop.active.is_(True)
++        )
++        .first()
++    )
++
++
++def get_active_user_by_id(user_id):
++
++    return (
++        User.query
++        .join(Shop)
++        .filter(
++            User.id == user_id,
++            User.active.is_(True),
++            Shop.active.is_(True)
++        )
++        .first()
++    )
++
++
++def get_or_create_customer(shop_id, name, phone, created_at):
++
++    customer = Customer.query.filter_by(
++        shop_id=shop_id,
++        phone=phone
++    ).first()
++
++    if customer is not None:
++        customer.name = name
++        return customer
++
++    customer = Customer(
++        shop_id=shop_id,
++        name=name,
++        phone=phone,
++        created_at=created_at
++    )
++    db.session.add(customer)
++    db.session.flush()
++
++    return customer
++
++
++def get_next_order_number(shop_id):
++
++    result = db.session.execute(
++        text(
++            """
++            SELECT COALESCE(MAX(order_number), 0) + 1
++            FROM orders
++            WHERE shop_id = :shop_id
++            """
++        ),
++        {"shop_id": shop_id}
++    )
++
++    return result.scalar_one()
++
++
++def acquire_shop_checkout_lock(shop_id):
++    """Serialize checkout writes for one shop within the current transaction.
++
++    PostgreSQL releases ``pg_advisory_xact_lock`` automatically at transaction
++    commit or rollback. SQLite is intentionally a no-op so isolated unit tests
++    can exercise the checkout flow without PostgreSQL-specific SQL.
++    """
++    if db.session.get_bind().dialect.name != "postgresql":
++        return
++
++    db.session.execute(
++        text(
++            "SELECT pg_advisory_xact_lock("
++            ":lock_namespace, :shop_id"
++            ")"
++        ),
++        {
++            "lock_namespace": BUDDY_CHECKOUT_LOCK_NAMESPACE,
++            "shop_id": shop_id
++        }
++    )
++
++
+ def get_shop_by_subdomain(subdomain):
+ 
+     shop = Shop.query.filter_by(
+@@ -68,4 +268,158 @@ def get_shop_by_subdomain(subdomain):
+         "address": shop.address,
+         "active": shop.active,
+         "created_at": shop.created_at
+-    }
+\ No newline at end of file
++    }
++
++
++def get_order_by_number(order_number, shop_id):
++
++    return Order.query.filter_by(
++        order_number=order_number,
++        shop_id=shop_id
++    ).first()
++
++
++def get_all_orders_for_shop(shop_id):
++
++    return Order.query.filter_by(
++        shop_id=shop_id
++    ).order_by(
++        Order.created_at.desc()
++    ).all()
++
++
++def get_today_orders_for_shop(shop_id, start, end):
++
++    return Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.created_at >= start,
++        Order.created_at < end
++    ).order_by(
++        Order.created_at.desc()
++    ).all()
++
++
++def get_current_orders_for_shop(shop_id):
++    return Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.status.notin_(["Delivered", "Cancelled"])
++    ).order_by(
++        Order.created_at.desc()
++    ).all()
++
++
++def get_today_order_count_for_shop(shop_id, start, end):
++    return Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.created_at >= start,
++        Order.created_at < end
++    ).count()
++
++
++def get_today_sales_for_shop(shop_id, start, end):
++    orders = Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.created_at >= start,
++        Order.created_at < end,
++        Order.status.in_([
++            "Confirmed",
++            "Preparing",
++            "Ready",
++            "Out for Delivery",
++            "Delivered"
++        ])
++    ).all()
++
++    return sum(
++        (order.total for order in orders),
++        Decimal("0.00")
++    )
++
++
++def get_today_items_sold_for_shop(shop_id, start, end):
++    orders = Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.created_at >= start,
++        Order.created_at < end
++    ).all()
++
++    chicken_grams = 0
++    mutton_grams = 0
++
++    for order in orders:
++        for item in order.items:
++            category = item.product.category.lower()
++
++            if category == "chicken":
++                chicken_grams += item.quantity_grams
++            elif category == "mutton":
++                mutton_grams += item.quantity_grams
++
++    return chicken_grams, mutton_grams
++
++
++def get_today_average_order_value_for_shop(shop_id, start, end):
++    orders = Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.created_at >= start,
++        Order.created_at < end
++    ).all()
++
++    if not orders:
++        return Decimal("0.00")
++
++    total = sum(
++        (order.total for order in orders),
++        Decimal("0.00")
++    )
++
++    return total / len(orders)
++
++
++def get_today_product_sales_for_shop(shop_id, start, end):
++    orders = Order.query.filter(
++        Order.shop_id == shop_id,
++        Order.created_at >= start,
++        Order.created_at < end
++    ).all()
++
++    product_sales = {}
++
++    for order in orders:
++        for item in order.items:
++            product_name = item.product.name
++            product_sales[product_name] = (
++                product_sales.get(product_name, 0)
++                + item.quantity_grams
++            )
++
++    return product_sales
++
++
++def update_order_status_for_shop(order_number, shop_id, new_status):
++
++    order = Order.query.filter_by(
++        order_number=order_number,
++        shop_id=shop_id
++    ).first()
++
++    if order is None:
++        return False
++
++    order.status = new_status
++
++    return True
++
++
++def get_orders_by_customer_name(shop_id, name):
++
++    return (
++        Order.query
++        .join(Customer)
++        .filter(
++            Order.shop_id == shop_id,
++            Customer.name.ilike(name)
++        )
++        .order_by(Order.created_at.desc())
++        .all()
++    )
+diff --git a/init_db.py b/init_db.py
+new file mode 100644
+index 0000000..9e465cd
+--- /dev/null
++++ b/init_db.py
+@@ -0,0 +1,152 @@
++"""Initialize Buddy's database and provision the first shop owner."""
++
++import argparse
++import getpass
++
++from web_app import app
++from database import db, Shop
++from provisioning import (
++    ProvisioningError,
++    create_owner_for_active_shop,
++    provision_shop,
++    validate_owner_details,
++    validate_product_details,
++    validate_shop_details
++)
++
++
++def prompt_required(prompt):
++    """Return a non-empty terminal response without retaining sensitive data."""
++    value = input(prompt).strip()
++    if not value:
++        raise ValueError("This field is required.")
++    return value
++
++
++def prompt_owner_details():
++    name = prompt_required("Owner name: ")
++    email = prompt_required("Owner email: ")
++    password = getpass.getpass("Owner password: ")
++    password_confirmation = getpass.getpass("Confirm owner password: ")
++    return validate_owner_details(name, email, password, password_confirmation)
++
++
++def create_owner(shop_subdomain):
++    """Interactively create one active owner for an existing active shop."""
++    normalized_subdomain = shop_subdomain.strip().lower()
++    shop = Shop.query.filter_by(
++        subdomain=normalized_subdomain,
++        active=True
++    ).first()
++    if shop is None:
++        print("Active shop not found.")
++        return 1
++
++    try:
++        shop_id = shop.id
++        shop_name = shop.subdomain
++        owner_details = prompt_owner_details()
++        # The shop lookup above is read-only; end it before the service opens
++        # the owner-creation transaction.
++        db.session.rollback()
++        owner = create_owner_for_active_shop(shop_id, owner_details)
++    except (ValueError, ProvisioningError) as error:
++        db.session.rollback()
++        print(error)
++        return 1
++
++    print(f"Owner account created for {shop_name}: {owner.email}")
++    return 0
++
++
++def prompt_initial_products():
++    products = []
++    while True:
++        name = prompt_required("Product name: ")
++        category = prompt_required("Product category (Chicken/Mutton): ")
++        price = prompt_required("Product price per kg: ")
++        products.append(validate_product_details(name, category, price))
++
++        another = input("Add another product? [y/N]: ").strip().lower()
++        if another not in {"y", "yes"}:
++            return products
++
++
++def provision_new_shop():
++    """Collect a complete first-shop setup before opening a transaction."""
++    try:
++        shop_details = validate_shop_details(
++            prompt_required("Shop name: "),
++            prompt_required("Shop subdomain: "),
++            input("Shop phone (optional): "),
++            input("Shop address (optional): ")
++        )
++        products = prompt_initial_products()
++        owner_details = prompt_owner_details()
++    except (ValueError, ProvisioningError) as error:
++        print(error)
++        return 1
++
++    confirmation = input(
++        f"Create shop '{shop_details.subdomain}' with {len(products)} product(s)? "
++        "Type CREATE to confirm: "
++    ).strip()
++    if confirmation != "CREATE":
++        print("Provisioning cancelled. No shop was created.")
++        return 0
++
++    try:
++        shop = provision_shop(shop_details, products, owner_details)
++    except ProvisioningError as error:
++        db.session.rollback()
++        print(error)
++        return 1
++
++    print(
++        f"Shop '{shop.subdomain}' provisioned with {len(products)} product(s) "
++        "and an active owner."
++    )
++    return 0
++
++
++def parse_args():
++    parser = argparse.ArgumentParser(
++        description="Initialize Buddy's database or create a shop owner."
++    )
++    parser.add_argument(
++        "--create-owner",
++        action="store_true",
++        help="Interactively create an active owner for an existing shop."
++    )
++    parser.add_argument(
++        "--provision-shop",
++        action="store_true",
++        help="Interactively create a shop, initial catalog, and owner."
++    )
++    parser.add_argument(
++        "--shop-subdomain",
++        help="The existing shop subdomain for --create-owner."
++    )
++    args = parser.parse_args()
++    if args.create_owner and args.provision_shop:
++        parser.error("--create-owner and --provision-shop cannot be combined")
++    if args.create_owner and not args.shop_subdomain:
++        parser.error("--shop-subdomain is required with --create-owner")
++    if args.shop_subdomain and not args.create_owner:
++        parser.error("--shop-subdomain requires --create-owner")
++    return args
++
++
++def main():
++    args = parse_args()
++    with app.app_context():
++        db.create_all()
++        if args.create_owner:
++            return create_owner(args.shop_subdomain)
++        if args.provision_shop:
++            return provision_new_shop()
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/provisioning.py b/provisioning.py
+new file mode 100644
+index 0000000..7b27df3
+--- /dev/null
++++ b/provisioning.py
+@@ -0,0 +1,245 @@
++"""Validation and transactional setup for Buddy shops and initial owners."""
++
++from dataclasses import dataclass
++from datetime import datetime
++from decimal import Decimal, InvalidOperation
++import re
++
++from sqlalchemy import func
++from sqlalchemy.exc import IntegrityError
++from werkzeug.security import generate_password_hash
++
++from database import db, Product, Shop, User
++
++
++SUBDOMAIN_PATTERN = re.compile(
++    r"[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?"
++)
++VALID_CATEGORIES = {"chicken": "Chicken", "mutton": "Mutton"}
++MAX_PRODUCT_PRICE = Decimal("99999999.99")
++
++
++class ProvisioningError(ValueError):
++    """Raised when provisioning input or an expected conflict is invalid."""
++
++
++class ShopNotFoundError(ProvisioningError):
++    """Raised when an owner is requested for an inactive or missing shop."""
++
++
++@dataclass(frozen=True)
++class ShopDetails:
++    name: str
++    subdomain: str
++    phone: str | None
++    address: str | None
++
++
++@dataclass(frozen=True)
++class ProductDetails:
++    name: str
++    category: str
++    price: Decimal
++
++
++@dataclass(frozen=True)
++class OwnerDetails:
++    name: str
++    email: str
++    password_hash: str
++
++
++@dataclass(frozen=True)
++class ProvisionedShop:
++    id: int
++    subdomain: str
++
++
++def required_text(value, field_name, maximum_length):
++    normalized = (value or "").strip()
++    if not normalized:
++        raise ProvisioningError(f"{field_name} is required.")
++    if len(normalized) > maximum_length:
++        raise ProvisioningError(
++            f"{field_name} must be at most {maximum_length} characters."
++        )
++    return normalized
++
++
++def validate_shop_details(name, subdomain, phone="", address=""):
++    normalized_subdomain = (subdomain or "").strip().lower()
++    if not SUBDOMAIN_PATTERN.fullmatch(normalized_subdomain):
++        raise ProvisioningError(
++            "Subdomain must use lowercase letters, digits, and internal hyphens "
++            "only, and be 1 to 50 characters."
++        )
++
++    normalized_phone = "".join(
++        character for character in (phone or "").strip()
++        if character.isdigit()
++    )
++    if normalized_phone and len(normalized_phone) != 10:
++        raise ProvisioningError("Shop phone must be a 10-digit number.")
++
++    normalized_address = (address or "").strip() or None
++    return ShopDetails(
++        name=required_text(name, "Shop name", 100),
++        subdomain=normalized_subdomain,
++        phone=normalized_phone or None,
++        address=normalized_address
++    )
++
++
++def validate_product_details(name, category, price):
++    normalized_category = VALID_CATEGORIES.get((category or "").strip().lower())
++    if normalized_category is None:
++        raise ProvisioningError("Product category must be Chicken or Mutton.")
++
++    try:
++        normalized_price = Decimal((price or "").strip())
++    except (InvalidOperation, AttributeError):
++        raise ProvisioningError("Product price must be a valid amount.") from None
++
++    if not normalized_price.is_finite() or normalized_price <= 0:
++        raise ProvisioningError("Product price must be greater than zero.")
++    if normalized_price.as_tuple().exponent < -2:
++        raise ProvisioningError("Product price must have at most two decimal places.")
++    if normalized_price > MAX_PRODUCT_PRICE:
++        raise ProvisioningError("Product price is too large.")
++
++    return ProductDetails(
++        name=required_text(name, "Product name", 100),
++        category=normalized_category,
++        price=normalized_price
++    )
++
++
++def validate_owner_details(name, email, password, password_confirmation):
++    normalized_password = password or ""
++    if not normalized_password:
++        raise ProvisioningError("Owner password is required.")
++    if normalized_password != (password_confirmation or ""):
++        raise ProvisioningError("Passwords do not match.")
++
++    return OwnerDetails(
++        name=required_text(name, "Owner name", 100),
++        email=required_text(email, "Owner email", 150).lower(),
++        password_hash=generate_password_hash(normalized_password)
++    )
++
++
++def validate_initial_products(products):
++    if not products:
++        raise ProvisioningError("At least one initial product is required.")
++
++    seen_product_names = set()
++    validated_products = []
++    for product in products:
++        if not isinstance(product, ProductDetails):
++            product = validate_product_details(
++                product["name"],
++                product["category"],
++                product["price"]
++            )
++
++        product_key = product.name.casefold()
++        if product_key in seen_product_names:
++            raise ProvisioningError("Initial product names must be unique.")
++        seen_product_names.add(product_key)
++        validated_products.append(product)
++
++    return validated_products
++
++
++def _raise_if_shop_or_email_exists(shop_details, owner_details):
++    if Shop.query.filter_by(subdomain=shop_details.subdomain).first() is not None:
++        raise ProvisioningError("A shop with that subdomain already exists.")
++    if User.query.filter(func.lower(User.email) == owner_details.email).first():
++        raise ProvisioningError("A user with that email already exists.")
++
++
++def _new_owner(shop_id, owner_details):
++    return User(
++        shop_id=shop_id,
++        name=owner_details.name,
++        email=owner_details.email,
++        password_hash=owner_details.password_hash,
++        role="owner",
++        active=True,
++        created_at=datetime.now()
++    )
++
++
++def provision_shop(shop_details, products, owner_details):
++    """Atomically create a fully provisioned, publicly active shop."""
++    if not isinstance(shop_details, ShopDetails):
++        shop_details = validate_shop_details(**shop_details)
++    products = validate_initial_products(products)
++    if not isinstance(owner_details, OwnerDetails):
++        owner_details = validate_owner_details(**owner_details)
++
++    try:
++        with db.session.begin():
++            _raise_if_shop_or_email_exists(shop_details, owner_details)
++
++            shop = Shop(
++                name=shop_details.name,
++                subdomain=shop_details.subdomain,
++                phone=shop_details.phone,
++                address=shop_details.address,
++                active=False,
++                created_at=datetime.now()
++            )
++            db.session.add(shop)
++            db.session.flush()
++
++            for product in products:
++                db.session.add(Product(
++                    shop_id=shop.id,
++                    name=product.name,
++                    category=product.category,
++                    price=product.price,
++                    active=True,
++                    created_at=datetime.now()
++                ))
++
++            db.session.add(_new_owner(shop.id, owner_details))
++            shop.active = True
++            provisioned_shop_id = shop.id
++
++    except IntegrityError:
++        db.session.rollback()
++        raise ProvisioningError(
++            "A shop or user with those unique details already exists. "
++            "No shop was created."
++        ) from None
++
++    return ProvisionedShop(
++        id=provisioned_shop_id,
++        subdomain=shop_details.subdomain
++    )
++
++
++def create_owner_for_active_shop(shop_id, owner_details):
++    """Create an owner for an existing active shop in its own transaction."""
++    if not isinstance(owner_details, OwnerDetails):
++        owner_details = validate_owner_details(**owner_details)
++
++    try:
++        with db.session.begin():
++            shop = Shop.query.filter_by(id=shop_id, active=True).first()
++            if shop is None:
++                raise ShopNotFoundError("Active shop not found.")
++            if User.query.filter(func.lower(User.email) == owner_details.email).first():
++                raise ProvisioningError("A user with that email already exists.")
++
++            owner = _new_owner(shop.id, owner_details)
++            db.session.add(owner)
++
++    except IntegrityError:
++        db.session.rollback()
++        raise ProvisioningError(
++            "A user with that email already exists. No owner was created."
++        ) from None
++
++    return owner

@@ -1,30 +1,24 @@
-<!DOCTYPE html>
-<html>
+{% extends "base.html" %}
 
-<head>
+{% block title %}Buddy - Staff Login{% endblock %}
 
-    <title>Buddy - Staff Login</title>
-
-    <link
-        rel="stylesheet"
-        href="{{ url_for('static', filename='style.css') }}"
-    >
-
-</head>
-
-<body>
-
+{% block navbar %}
     <nav class="navbar">
         <span class="brand">BUDDY</span>
     </nav>
+{% endblock %}
+
+{% block content %}
 
     <h1>Staff Login</h1>
 
     {% with messages = get_flashed_messages() %}
         {% if messages %}
-            {% for message in messages %}
-                <p>{{ message }}</p>
-            {% endfor %}
+            <div class="notice-banner" role="alert">
+                {% for message in messages %}
+                    <p>{{ message }}</p>
+                {% endfor %}
+            </div>
         {% endif %}
     {% endwith %}
 
@@ -43,6 +37,7 @@
                 type="email"
                 id="email"
                 name="email"
+                value="{{ email or '' }}"
                 required
             >
 
@@ -60,6 +55,4 @@
 
     </div>
 
-</body>
-
-</html>
+{% endblock %}

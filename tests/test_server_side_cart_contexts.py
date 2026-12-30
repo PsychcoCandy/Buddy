@@ -96,7 +96,8 @@ def test_missing_browser_cookie_cannot_view_cart_start_checkout_or_place_order(
     })
 
     assert [response.status_code for response in (cart, checkout, place_order)] == [400] * 3
-    assert all(response.data == b"Cart unavailable." for response in (cart, checkout, place_order))
+    assert all(b"Cart unavailable." in response.data for response in (cart, checkout, place_order))
+    assert all(b"refresh and try again" in response.data.lower() for response in (cart, checkout, place_order))
     with app.app_context():
         assert CheckoutContext.query.filter_by(cart_id=cart_id).count() == 0
         assert Order.query.count() == 0
@@ -328,7 +329,8 @@ def test_stale_cookie_checkout_key_is_rejected_after_other_tab_mutates_cart(
         "product_id": str(product_id), "quantity": "1000", "cart_revision": "0"
     })
     rejected = post(stale_tab, "/shop/alpha/place-order", csrf, {
-        "checkout_key": key, "name": "Test Customer", "phone": "9876543210"
+        "checkout_key": key, "name": "Test Customer", "phone": "9876543210",
+        "fulfillment_type": "pickup"
     })
     assert changed.status_code == 302
     assert rejected.status_code == 409
@@ -342,7 +344,8 @@ def test_completed_checkout_retries_without_cart_or_customer_fields(
     set_cart(*shop_ids)
     key = checkout_key(client)
     first = post(client, "/shop/alpha/place-order", public_csrf_token, {
-        "checkout_key": key, "name": "Test Customer", "phone": "9876543210"
+        "checkout_key": key, "name": "Test Customer", "phone": "9876543210",
+        "fulfillment_type": "pickup"
     })
     retry = post(client, "/shop/alpha/place-order", public_csrf_token, {
         "checkout_key": key
@@ -360,7 +363,8 @@ def test_completed_checkout_retry_requires_the_original_browser_cookie(
     set_cart(shop_id, product_id)
     key = checkout_key(client)
     first = post(client, "/shop/alpha/place-order", public_csrf_token, {
-        "checkout_key": key, "name": "Test Customer", "phone": "9876543210"
+        "checkout_key": key, "name": "Test Customer", "phone": "9876543210",
+        "fulfillment_type": "pickup"
     })
     assert first.status_code == 200
 
@@ -378,7 +382,8 @@ def test_completed_checkout_retry_requires_the_original_browser_cookie(
         "checkout_key": key
     })
     assert denied.status_code == 400
-    assert denied.data == b"Cart unavailable."
+    assert b"Cart unavailable." in denied.data
+    assert b"refresh and try again" in denied.data.lower()
     assert b"Order" not in denied.data
     with app.app_context():
         assert Order.query.count() == 1
@@ -399,7 +404,8 @@ def test_same_cart_id_can_make_a_later_intentional_order(
     set_cart(*shop_ids)
     first_key = checkout_key(client)
     assert post(client, "/shop/alpha/place-order", public_csrf_token, {
-        "checkout_key": first_key, "name": "Test Customer", "phone": "9876543210"
+        "checkout_key": first_key, "name": "Test Customer", "phone": "9876543210",
+        "fulfillment_type": "pickup"
     }).status_code == 200
     with client.session_transaction() as session:
         cart_id = session["cart_id"]
@@ -412,7 +418,8 @@ def test_same_cart_id_can_make_a_later_intentional_order(
     second_key = checkout_key(client)
     assert second_key != first_key
     assert post(client, "/shop/alpha/place-order", public_csrf_token, {
-        "checkout_key": second_key, "name": "Test Customer", "phone": "9876543210"
+        "checkout_key": second_key, "name": "Test Customer", "phone": "9876543210",
+        "fulfillment_type": "pickup"
     }).status_code == 200
     with app.app_context():
         assert db.session.get(ShoppingCart, cart_id).revision == 3
