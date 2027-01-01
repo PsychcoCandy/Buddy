@@ -42,7 +42,9 @@ def test_menu_and_home_show_placeholder_when_product_has_no_photo(client):
     menu = client.get("/shop/alpha/menu")
     assert home.status_code == 200
     assert menu.status_code == 200
-    assert b"/static/product-placeholder.svg" in home.data
+    assert b"product-card" not in home.data
+    assert b'href="/shop/alpha/menu?category=Chicken"' in home.data
+    assert b'href="/shop/alpha/menu?category=Mutton"' in home.data
     assert b"/static/product-placeholder.svg" in menu.data
 
     placeholder = client.get("/static/product-placeholder.svg")

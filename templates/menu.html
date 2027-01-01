@@ -67,7 +67,7 @@
                 ₹{{ product.price | money }}/kg
             </p>
 
-            <form method="POST" action="{{ customer_urls.add_to_cart }}">
+            <form method="POST" action="{{ customer_urls.add_to_cart }}" class="menu-product-form">
 
                 <input
                     type="hidden"
@@ -83,16 +83,24 @@
 
                 <input type="hidden" name="cart_revision" value="{{ cart_revision }}">
 
-                <label>Quantity (grams):</label>
+                <label for="menu-qty-{{ product.id }}">Quantity (grams):</label>
 
                 <input
                     type="number"
+                    id="menu-qty-{{ product.id }}"
                     name="quantity"
                     min="1"
                     max="100000"
                     value="{{ entered_quantity if error_product_id == product.id|string else '' }}"
                     required
                 >
+
+                <div class="qty-presets" aria-label="Quick grams for {{ product.name }}">
+                    <button type="button" class="qty-preset-btn" data-qty="250">250g</button>
+                    <button type="button" class="qty-preset-btn" data-qty="500">500g</button>
+                    <button type="button" class="qty-preset-btn" data-qty="1000">1kg</button>
+                    <button type="button" class="qty-preset-btn qty-clear-btn" data-qty="0">Clear</button>
+                </div>
 
                 <button type="submit" data-cart-submit>
                     Add to Cart

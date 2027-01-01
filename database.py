@@ -277,6 +277,10 @@ def get_products_by_shop(shop_id):
     return Product.query.filter_by(
         shop_id=shop_id,
         active=True
+    ).order_by(
+        Product.category,
+        Product.name,
+        Product.id
     ).all()
 
 
@@ -494,6 +498,14 @@ def get_current_orders_page_for_shop(shop_id, page=1, per_page=ORDERS_PER_PAGE):
         Order.status.notin_(TERMINAL_ORDER_STATUSES),
     ]
     return _paginate_orders_where(conditions, page=page, per_page=per_page)
+
+
+def get_new_order_numbers_for_shop(shop_id):
+    return db.session.scalars(
+        select(Order.order_number)
+        .where(Order.shop_id == shop_id, Order.status == "New")
+        .order_by(Order.created_at.desc(), Order.id.desc())
+    ).all()
 
 
 def escape_like_pattern(term):

@@ -28,6 +28,7 @@ from database import (
     get_all_products_for_shop,
     get_current_orders_page_for_shop,
     get_customer_orders_page,
+    get_new_order_numbers_for_shop,
     get_order_by_checkout_key,
     get_order_by_number,
     get_orders_page_for_shop,
@@ -71,6 +72,7 @@ from buddy.shared import (
 )
 from buddy.statuses import (
     ALLOWED_STATUS_TRANSITIONS,
+    TERMINAL_ORDER_STATUSES,
     format_fulfillment_type,
     format_order_status,
     get_allowed_status_transitions,
@@ -107,14 +109,7 @@ def _is_issued_phone_checkout_key(checkout_key):
 
 
 def _phone_order_products(shop_id):
-    return sorted(
-        get_products_by_shop(shop_id),
-        key=lambda product: (
-            (product.category or "").lower(),
-            (product.name or "").lower(),
-            product.id,
-        ),
-    )
+    return get_products_by_shop(shop_id)
 
 
 def _parse_phone_order_quantities(form):
@@ -290,7 +285,7 @@ def register_staff_routes(app):
                 "Order Not Found",
                 "Order not found.",
                 action_url=url_for("orders_page"),
-                action_label="Back to Orders",
+                action_label="Back to Order History",
             )
 
         return render_template("order_details.html", order=order)
@@ -449,6 +444,11 @@ def register_staff_routes(app):
     @login_required
     def orders_page():
         status_filter = request.args.get("status")
+        if (
+            status_filter in ALLOWED_STATUS_TRANSITIONS
+            and status_filter not in TERMINAL_ORDER_STATUSES
+        ):
+            return redirect(url_for("current_orders_page"))
         date_filter = request.args.get("date")
         page = _parse_page_arg(request.args.get("page"))
 
@@ -527,6 +527,18 @@ def register_staff_routes(app):
                 }
             )
         )
+        response.headers["Cache-Control"] = "no-store, private"
+        return response
+
+    @app.route("/current-orders/new-ids")
+    def current_orders_new_ids():
+        if g.current_user is None:
+            response = make_response(jsonify({"error": "Authentication required."}), 401)
+            response.headers["Cache-Control"] = "no-store, private"
+            return response
+
+        order_numbers = get_new_order_numbers_for_shop(g.current_user.shop_id)
+        response = make_response(jsonify({"order_ids": order_numbers}))
         response.headers["Cache-Control"] = "no-store, private"
         return response
 

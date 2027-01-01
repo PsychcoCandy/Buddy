@@ -1,13 +1,13 @@
 {% extends "staff_base.html" %}
 {% from "staff_base.html" import render_pagination %}
 
-{% block title %}Buddy - Orders{% endblock %}
+{% block title %}Buddy - Order History{% endblock %}
 
 {% block content %}
 
     <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
 
-    <h2>All Orders</h2>
+    <h2>Order History</h2>
 
     <hr>
 
@@ -43,7 +43,7 @@
             All
         </a>
 
-        {% for status in order_statuses %}
+        {% for status in ('Delivered', 'Cancelled') %}
             <a href="/orders?status={{ status | urlencode }}"
                class="{% if status_filter == status %}active{% endif %}">
                 {{ status }}

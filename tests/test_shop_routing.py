@@ -19,7 +19,14 @@ def test_host_based_home_resolves_the_matching_shop(client):
 
     assert response.status_code == 200
     assert b"Alpha Meats" in response.data
-    assert b"Test Chicken" in response.data
+    assert b"Welcome to Alpha Meats!" in response.data
+    assert b"Test Chicken" not in response.data
+    assert b'href="/menu?category=Chicken"' in response.data
+    assert b'href="/menu?category=Mutton"' in response.data
+
+    menu_response = client.get("/menu?category=Chicken", base_url="https://alpha.example.test")
+    assert menu_response.status_code == 200
+    assert b"Test Chicken" in menu_response.data
 
 
 def test_unrelated_host_is_not_allowed_to_select_a_shop(client):

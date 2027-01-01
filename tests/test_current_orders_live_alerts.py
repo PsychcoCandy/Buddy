@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from html.parser import HTMLParser
 import json
+from pathlib import Path
 import re
 import subprocess
 
@@ -12,11 +13,12 @@ from werkzeug.security import generate_password_hash
 from database import Customer, Order, OrderItem, Product, Shop, User, db, utc_now
 
 
-VOID_TAGS = {"input", "img", "br", "hr", "meta", "link"}
+ROOT_DIR = Path(__file__).resolve().parent.parent
+VOID_TAGS = {"input", "img", "br", "hr", "meta", "link", "path", "circle", "rect", "line", "polyline"}
 
 
 class _SubtreeParser(HTMLParser):
-    """Parse #current-orders-root subtree and trailing page script into JSON."""
+    """Parse #staff-layout subtree and trailing page script into JSON."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -33,7 +35,7 @@ class _SubtreeParser(HTMLParser):
             self._in_script = True
             self._script_chunks = []
             return
-        if self._capture_depth == 0 and attr_dict.get("id") == "current-orders-root":
+        if self._capture_depth == 0 and attr_dict.get("id") == "staff-layout":
             node = {"tag": tag, "attrs": attr_dict, "children": []}
             self.root = node
             self._stack.append(node)
@@ -49,7 +51,9 @@ class _SubtreeParser(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "script" and self._in_script:
             self._in_script = False
-            self.scripts.append("".join(self._script_chunks))
+            chunk = "".join(self._script_chunks).strip()
+            if chunk:
+                self.scripts.append(chunk)
             return
         if self._capture_depth > 0 and tag not in VOID_TAGS:
             self._stack.pop()
@@ -68,20 +72,24 @@ def _extract_current_orders_dom_and_script(html):
     parser.feed(html)
     parser.close()
     assert parser.root is not None
-    assert parser.scripts
-    return parser.root, parser.scripts[-1]
+    return parser.root, (parser.scripts[-1] if parser.scripts else "")
 
 
-def _run_current_orders_js(html, scenario_js):
+def _run_current_orders_js(html, scenario_js, *, run_page_script=True, extra_env=None):
     root_ast, page_script = _extract_current_orders_dom_and_script(html)
+    if not run_page_script:
+        page_script = ""
+    staff_alerts_script = (ROOT_DIR / "static" / "staff_alerts.js").read_text(encoding="utf-8")
     harness = r"""
 const assert = require('assert');
 const vm = require('vm');
 
 const ROOT_AST = __ROOT_AST__;
+const STAFF_ALERTS_SCRIPT = __STAFF_ALERTS_SCRIPT__;
 const PAGE_SCRIPT = __PAGE_SCRIPT__;
+const ENV = __ENV__;
 
-function createHarness(initialStorage = {}, audioBehavior = {}) {
+function createHarness(initialStorage = {}, audioBehavior = {}, customAst = ROOT_AST, customPageScript = PAGE_SCRIPT) {
     class ClassList {
         constructor(el) {
             this.el = el;
@@ -318,7 +326,7 @@ function createHarness(initialStorage = {}, audioBehavior = {}) {
         (ast.children || []).forEach(child => el.appendChild(buildNode(child)));
         return el;
     };
-    doc.body.appendChild(buildNode(ROOT_AST));
+    doc.body.appendChild(buildNode(customAst));
 
     const storage = new Map(Object.entries(initialStorage));
     const localStorage = {
@@ -327,9 +335,18 @@ function createHarness(initialStorage = {}, audioBehavior = {}) {
         removeItem: (k) => { storage.delete(k); },
     };
 
-    const audioLog = { created: 0, resumeCalls: 0, oscStarts: 0 };
+    const audioLog = {
+        created: 0,
+        resumeCalls: 0,
+        oscStarts: 0,
+        oscillators: [],
+        gains: [],
+    };
     let nextPollPayload = { orders: [] };
-    let intervalCallback = null;
+    let nextNewOrderIds = Array.isArray(audioBehavior.initialNewOrderIds)
+        ? audioBehavior.initialNewOrderIds.slice()
+        : [];
+    const intervalCallbacks = [];
     const timers = [];
 
     class FakeAudioContext {
@@ -361,17 +378,39 @@ function createHarness(initialStorage = {}, audioBehavior = {}) {
             return Promise.resolve();
         }
         createOscillator() {
-            return {
+            const oscRecord = {
                 type: 'sine',
-                frequency: { setValueAtTime() {} },
-                connect() {},
-                start() { audioLog.oscStarts += 1; },
-                stop() {},
+                freqs: [],
+                starts: [],
+                stops: [],
             };
+            audioLog.oscillators.push(oscRecord);
+            const osc = {
+                _type: 'sine',
+                get type() { return this._type; },
+                set type(val) { this._type = val; oscRecord.type = val; },
+                frequency: {
+                    setValueAtTime(val, at) { oscRecord.freqs.push({ val, at }); },
+                },
+                connect() {},
+                start(at = 0) {
+                    audioLog.oscStarts += 1;
+                    oscRecord.starts.push(at);
+                },
+                stop(at = 0) {
+                    oscRecord.stops.push(at);
+                },
+            };
+            return osc;
         }
         createGain() {
+            const gainRecord = { sets: [], ramps: [] };
+            audioLog.gains.push(gainRecord);
             return {
-                gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+                gain: {
+                    setValueAtTime(val, at) { gainRecord.sets.push({ val, at }); },
+                    exponentialRampToValueAtTime(val, at) { gainRecord.ramps.push({ val, at }); },
+                },
                 connect() {},
             };
         }
@@ -398,17 +437,43 @@ function createHarness(initialStorage = {}, audioBehavior = {}) {
         document: doc,
         console,
         setInterval: (fn, ms) => {
-            intervalCallback = fn;
-            return 1;
+            intervalCallbacks.push(fn);
+            return intervalCallbacks.length;
         },
         setTimeout: windowObj.setTimeout,
         clearTimeout: windowObj.clearTimeout,
-        fetch: async () => ({
-            ok: true,
-            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
-            json: async () => nextPollPayload,
-        }),
+        fetch: async (url) => {
+            if (String(url).startsWith('/current-orders/new-ids')) {
+                if (audioBehavior.newIdsReject) {
+                    throw new Error('New IDs network down');
+                }
+                const idsPayload = { order_ids: nextNewOrderIds.slice() };
+                return {
+                    ok: true,
+                    headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                    json: async () => idsPayload,
+                };
+            }
+            if (audioBehavior.pollReject) {
+                throw new Error('Network down');
+            }
+            if (audioBehavior.pollStatus && audioBehavior.pollStatus >= 400) {
+                return {
+                    ok: false,
+                    status: audioBehavior.pollStatus,
+                    headers: { get: () => 'text/html' },
+                    json: async () => ({}),
+                };
+            }
+            const dataPayload = nextPollPayload;
+            return {
+                ok: true,
+                headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                json: async () => dataPayload,
+            };
+        },
         encodeURIComponent,
+        JSON,
         Promise,
         Set,
         Map,
@@ -420,7 +485,16 @@ function createHarness(initialStorage = {}, audioBehavior = {}) {
     };
     windowObj.window = windowObj;
 
-    vm.runInNewContext(PAGE_SCRIPT, context);
+    vm.runInNewContext(STAFF_ALERTS_SCRIPT, context);
+    if (customPageScript) {
+        vm.runInNewContext(customPageScript, context);
+    }
+
+    const flushMicrotasks = async () => {
+        for (let i = 0; i < 6; i += 1) {
+            await Promise.resolve();
+        }
+    };
 
     return {
         doc,
@@ -429,12 +503,15 @@ function createHarness(initialStorage = {}, audioBehavior = {}) {
         audioBehavior,
         timers,
         setPollOrders(orders) { nextPollPayload = { orders }; },
-        async runPoll() { await intervalCallback(); },
-        async flushMicrotasks() {
-            await Promise.resolve();
-            await Promise.resolve();
-            await Promise.resolve();
+        setNewOrderIds(ids) { nextNewOrderIds = ids.slice(); },
+        async runPoll() {
+            await flushMicrotasks();
+            for (const fn of intervalCallbacks) {
+                await fn();
+            }
+            await flushMicrotasks();
         },
+        flushMicrotasks,
         runPendingTimers() {
             timers.filter(t => !t.cleared).forEach(t => t.fn());
         },
@@ -451,7 +528,9 @@ __SCENARIO_JS__
     script = (
         harness
         .replace("__ROOT_AST__", json.dumps(root_ast))
+        .replace("__STAFF_ALERTS_SCRIPT__", json.dumps(staff_alerts_script))
         .replace("__PAGE_SCRIPT__", json.dumps(page_script))
+        .replace("__ENV__", json.dumps(extra_env or {}))
         .replace("__SCENARIO_JS__", scenario_js)
     )
     proc = subprocess.run(
@@ -594,6 +673,126 @@ def test_current_orders_data_is_shop_scoped_and_excludes_completed_orders(
     assert payload["orders"][0]["total"] == "120.00"
 
 
+def test_current_orders_new_ids_requires_auth_and_returns_401_json(client):
+    res = client.get("/current-orders/new-ids")
+    assert res.status_code == 401
+    assert res.is_json
+    assert res.headers["Cache-Control"] == "no-store, private"
+
+
+def test_current_orders_new_ids_returns_all_pages_for_own_shop_only(app):
+    # Seed 30 New orders (> 25/page) and 2 Confirmed orders for Alpha, plus 1 New order for Beta.
+    with app.app_context():
+        alpha = Shop.query.filter_by(subdomain="alpha").one()
+        alpha_prod = Product.query.filter_by(shop_id=alpha.id).one()
+        alpha_cust = Customer(
+            shop_id=alpha.id,
+            name="Alpha Bulk",
+            phone="9876543210",
+            created_at=utc_now(),
+        )
+        beta = Shop(name="Beta Meats", subdomain="beta", active=True, created_at=utc_now())
+        db.session.add_all([alpha_cust, beta])
+        db.session.flush()
+
+        for num in range(1, 33):
+            status = "New" if num <= 30 else "Confirmed"
+            o = Order(
+                order_number=num,
+                shop_id=alpha.id,
+                customer_id=alpha_cust.id,
+                customer_name="Alpha Bulk",
+                fulfillment_type="pickup",
+                status=status,
+                total=Decimal("120.00"),
+                created_at=utc_now(),
+                updated_at=utc_now(),
+            )
+            db.session.add(o)
+            db.session.flush()
+            db.session.add(OrderItem(
+                order_id=o.id,
+                product_id=alpha_prod.id,
+                product_name=alpha_prod.name,
+                quantity_grams=500,
+                unit_price=alpha_prod.price,
+                line_total=Decimal("120.00"),
+            ))
+
+        beta_prod = Product(
+            shop_id=beta.id,
+            name="Beta Chicken",
+            category="Chicken",
+            price=Decimal("300.00"),
+            active=True,
+            created_at=utc_now(),
+        )
+        beta_cust = Customer(
+            shop_id=beta.id,
+            name="Beta Buyer",
+            phone="9876543211",
+            created_at=utc_now(),
+        )
+        db.session.add_all([beta_prod, beta_cust])
+        db.session.flush()
+        beta_order = Order(
+            order_number=999,
+            shop_id=beta.id,
+            customer_id=beta_cust.id,
+            customer_name="Beta Buyer",
+            fulfillment_type="pickup",
+            status="New",
+            total=Decimal("150.00"),
+            created_at=utc_now(),
+            updated_at=utc_now(),
+        )
+        db.session.add(beta_order)
+        db.session.flush()
+        db.session.add(OrderItem(
+            order_id=beta_order.id,
+            product_id=beta_prod.id,
+            product_name="Beta Chicken",
+            quantity_grams=500,
+            unit_price=Decimal("300.00"),
+            line_total=Decimal("150.00"),
+        ))
+        db.session.commit()
+
+    alpha_client = login_staff(app, "owner@alpha.test", "correct-test-password")
+    res = alpha_client.get("/current-orders/new-ids")
+    assert res.status_code == 200
+    assert res.headers["Cache-Control"] == "no-store, private"
+    payload = res.get_json()
+    assert set(payload["order_ids"]) == set(range(1, 31))
+    assert len(payload["order_ids"]) == 30
+    assert 31 not in payload["order_ids"]
+    assert 32 not in payload["order_ids"]
+    assert 999 not in payload["order_ids"]
+
+
+def test_staff_alerts_script_loaded_on_all_staff_pages_only(app, client, login):
+    # Never present on login or customer pages.
+    for public_path in ("/login", "/shop/alpha", "/shop/alpha/menu"):
+        pub_html = client.get(public_path).data.decode("utf-8")
+        assert "staff_alerts.js" not in pub_html
+        assert "staff-new-order-banner" not in pub_html
+
+    assert login().status_code == 302
+    for staff_path in (
+        "/dashboard",
+        "/current-orders",
+        "/orders",
+        "/phone-order",
+        "/search-order",
+        "/products",
+        "/products/new",
+    ):
+        staff_html = client.get(staff_path).data.decode("utf-8")
+        assert "/static/staff_alerts.js" in staff_html
+        assert 'id="staff-new-order-banner"' in staff_html
+        assert 'id="staff-sound-prompt"' in staff_html
+
+
 def test_current_orders_page_includes_15s_polling_sound_button_and_warning_banner(
     app, client, login
 ):
@@ -602,12 +801,20 @@ def test_current_orders_page_includes_15s_polling_sound_button_and_warning_banne
     assert page.status_code == 200
     html = page.data.decode("utf-8")
 
-    assert 'id="enable-sound-btn"' in html
-    assert "Enable Sound Alerts" in html
+    assert 'id="sound-toggle"' in html
+    assert 'role="switch"' in html
+    assert 'aria-checked="true"' in html
+    assert "Sound alerts" in html
+    assert "Enable Sound Alerts" not in html
     assert 'id="live-update-warning"' in html
+    assert "Tap anywhere to turn on sound" in html
+    assert "/static/staff_alerts.js" in html
     assert "/current-orders/data" in html
     assert "15000" in html
     assert "new-order-highlight" in html
+    # current_orders.html must not contain its own duplicate sound player.
+    assert "playChime" not in html
+    assert "AudioContext" not in html
 
 
 def test_current_orders_refresh_preserves_open_cancel_form_reason_and_focus(
@@ -622,7 +829,8 @@ def test_current_orders_refresh_preserves_open_cancel_form_reason_and_focus(
     _run_current_orders_js(
         html,
         r"""
-        const h = createHarness();
+        const h = createHarness({}, { initialNewOrderIds: [101] });
+        await h.flushMicrotasks();
         const card101 = h.doc.querySelector('[data-order-number]');
         const details101 = card101.querySelector('.cancel-details');
         const reasonInput = h.doc.getElementById('cancel-reason-101');
@@ -636,6 +844,7 @@ def test_current_orders_refresh_preserves_open_cancel_form_reason_and_focus(
         reasonInput.selectionEnd = 15;
 
         // 1. Same order payload returned by 15s refresh: nothing closed, erased, or blurred.
+        h.setNewOrderIds([101]);
         h.setPollOrders([{
             order_number: 101,
             status: 'New',
@@ -662,7 +871,9 @@ def test_current_orders_refresh_preserves_open_cancel_form_reason_and_focus(
         assert.strictEqual(reasonInput.selectionEnd, 15);
 
         // 2. New order #102 arrives at top while #101 transitions to Confirmed:
-        // #101 cancel details, typed reason, and focus MUST remain untouched.
+        // #101 cancel details, typed reason, and focus MUST remain untouched,
+        // and sound plays ONCE (not twice!).
+        h.setNewOrderIds([102]);
         h.setPollOrders([
             {
                 order_number: 102,
@@ -699,6 +910,7 @@ def test_current_orders_refresh_preserves_open_cancel_form_reason_and_focus(
         ]);
         await h.runPoll();
 
+        assert.strictEqual(h.audioLog.oscStarts, 2);
         const cards = h.doc.querySelectorAll('[data-order-number]');
         assert.strictEqual(cards.length, 2);
         assert.strictEqual(cards[0].dataset.orderNumber, '102');
@@ -712,11 +924,12 @@ def test_current_orders_refresh_preserves_open_cancel_form_reason_and_focus(
         assert.strictEqual(reasonInput.selectionEnd, 15);
         assert.ok(cards[1].querySelector('.order-actions').textContent.includes('Preparing'));
 
-        // 3. Focus outside cards (e.g. on Enable Sound button) is never stolen by refresh.
-        const soundBtn = h.doc.getElementById('enable-sound-btn');
-        soundBtn.focus();
+        // 3. Focus outside cards (e.g. on Sound alerts toggle) is never stolen by refresh.
+        const soundToggle = h.doc.getElementById('sound-toggle');
+        soundToggle.focus();
         await h.runPoll();
-        assert.strictEqual(h.doc.activeElement, soundBtn);
+        assert.strictEqual(h.doc.activeElement, soundToggle);
+        assert.strictEqual(h.audioLog.oscStarts, 2);
         """,
     )
 
@@ -730,94 +943,260 @@ def test_current_orders_persists_sound_setting_and_prompts_when_audio_blocked(
     assert page.status_code == 200
     html = page.data.decode("utf-8")
 
+    phone_html = client.get("/phone-order").data.decode("utf-8")
+    phone_ast, _ = _extract_current_orders_dom_and_script(phone_html)
+
     _run_current_orders_js(
         html,
         r"""
-        // A. Enable sound when audio works -> saves preference in localStorage and plays chime.
-        const h1 = createHarness({}, { initialState: 'running' });
-        const btn1 = h1.doc.getElementById('enable-sound-btn');
-        const status1 = h1.doc.getElementById('sound-status');
-        assert.strictEqual(status1.textContent, 'Sound alerts off');
-        btn1.click();
+        // A. Sound alerts start ON by default (ignoring old buddy_current_orders_sound_enabled).
+        const h1 = createHarness(
+            { buddy_current_orders_sound_enabled: 'false' },
+            { initialState: 'running', initialNewOrderIds: [201] }
+        );
         await h1.flushMicrotasks();
-        assert.strictEqual(btn1.getAttribute('aria-pressed'), 'true');
-        assert.strictEqual(btn1.textContent, 'Disable Sound Alerts');
-        assert.strictEqual(status1.textContent, 'Sound alerts on');
+        const toggle1 = h1.doc.getElementById('sound-toggle');
+        const state1 = h1.doc.getElementById('sound-switch-state');
+        const status1 = h1.doc.getElementById('sound-status');
+        assert.strictEqual(toggle1.getAttribute('aria-checked'), 'true');
+        assert.strictEqual(state1.textContent, 'On');
+        assert.strictEqual(status1.hidden, true);
+        assert.strictEqual(status1.textContent, '');
+
+        // Toggling OFF saves preference and applies on other staff pages (e.g. phone-order).
+        toggle1.click();
+        await h1.flushMicrotasks();
+        assert.strictEqual(toggle1.getAttribute('aria-checked'), 'false');
+        assert.strictEqual(state1.textContent, 'Off');
+        assert.strictEqual(h1.storage.get('buddy_staff_sound_enabled'), 'false');
+
+        const hPhoneOff = createHarness(
+            Object.fromEntries(h1.storage.entries()),
+            { initialState: 'running', initialNewOrderIds: [201] },
+            ENV.phoneAst,
+            ''
+        );
+        await hPhoneOff.flushMicrotasks();
+        hPhoneOff.setNewOrderIds([202, 201]);
+        await hPhoneOff.runPoll();
+        assert.strictEqual(hPhoneOff.audioLog.oscStarts, 0);
+        assert.strictEqual(hPhoneOff.doc.getElementById('staff-new-order-banner').hidden, false);
+
+        // Toggling ON resumes and plays confirmation bell ring.
+        toggle1.click();
+        await h1.flushMicrotasks();
+        assert.strictEqual(toggle1.getAttribute('aria-checked'), 'true');
+        assert.strictEqual(state1.textContent, 'On');
+        assert.strictEqual(h1.storage.get('buddy_staff_sound_enabled'), 'true');
         assert.strictEqual(h1.audioLog.oscStarts, 2);
-        assert.strictEqual(h1.storage.get('buddy_current_orders_sound_enabled'), 'true');
 
-        const savedPrefs = Object.fromEntries(h1.storage.entries());
-
-        // B. Reload page with saved sound preference when browser blocks autoplay (suspended + hanging resume).
-        const h2 = createHarness(savedPrefs, { initialState: 'suspended', hangResume: true });
-        const btn2 = h2.doc.getElementById('enable-sound-btn');
+        // B. Browser blocks autoplay (suspended + hanging resume) on Current Orders:
+        // Switch stays ON and shows "Tap anywhere to turn on sound".
+        const h2 = createHarness(
+            {},
+            { initialState: 'suspended', hangResume: true, initialNewOrderIds: [201] }
+        );
+        await h2.flushMicrotasks();
+        const toggle2 = h2.doc.getElementById('sound-toggle');
         const status2 = h2.doc.getElementById('sound-status');
-        assert.strictEqual(btn2.getAttribute('aria-pressed'), 'true');
-        assert.strictEqual(btn2.textContent, 'Disable Sound Alerts');
-        assert.strictEqual(status2.textContent, 'Tap to enable sound');
+        assert.strictEqual(toggle2.getAttribute('aria-checked'), 'true');
+        assert.strictEqual(status2.hidden, false);
+        assert.strictEqual(status2.textContent, 'Tap anywhere to turn on sound');
         assert.ok(status2.classList.contains('is-blocked'));
 
-        // New order arrival while blocked keeps showing "Tap to enable sound" instead of failing silently.
-        h2.setPollOrders([
+        // New order arrival while blocked keeps showing "Tap anywhere to turn on sound".
+        h2.setNewOrderIds([202, 201]);
+        await h2.runPoll();
+        assert.strictEqual(status2.hidden, false);
+        assert.strictEqual(status2.textContent, 'Tap anywhere to turn on sound');
+        assert.strictEqual(h2.audioLog.oscStarts, 0);
+
+        // User taps the prompt -> audio unlocks and prompt disappears.
+        h2.audioBehavior.hangResume = false;
+        h2.audioBehavior.resumeToState = 'running';
+        status2.click();
+        await h2.flushMicrotasks();
+        assert.strictEqual(status2.hidden, true);
+        assert.ok(!status2.classList.contains('is-blocked'));
+        assert.strictEqual(h2.audioLog.oscStarts, 2);
+
+        // C. Audio blocked on another staff page (/phone-order) shows "Tap anywhere to turn on sound"
+        // and unlocks on first tap anywhere on the page.
+        const hPhoneBlocked = createHarness(
+            {},
+            { initialState: 'suspended', hangResume: true, initialNewOrderIds: [201] },
+            ENV.phoneAst,
+            ''
+        );
+        await hPhoneBlocked.flushMicrotasks();
+        const phonePrompt = hPhoneBlocked.doc.getElementById('staff-sound-prompt');
+        assert.strictEqual(phonePrompt.hidden, false);
+        assert.strictEqual(phonePrompt.textContent, 'Tap anywhere to turn on sound');
+        hPhoneBlocked.audioBehavior.hangResume = false;
+        hPhoneBlocked.audioBehavior.resumeToState = 'running';
+        hPhoneBlocked.doc.getElementById('phone-order-form').click();
+        await hPhoneBlocked.flushMicrotasks();
+        assert.strictEqual(phonePrompt.hidden, true);
+
+        // D. Browser permanently blocks AudioContext -> still prompts "Tap anywhere to turn on sound".
+        const h3 = createHarness({}, { throwOnCreate: true, initialNewOrderIds: [201] });
+        await h3.flushMicrotasks();
+        const status3 = h3.doc.getElementById('sound-status');
+        assert.strictEqual(h3.doc.getElementById('sound-toggle').getAttribute('aria-checked'), 'true');
+        assert.strictEqual(status3.hidden, false);
+        assert.strictEqual(status3.textContent, 'Tap anywhere to turn on sound');
+
+        // E. Missing AudioContext API also prompts "Tap anywhere to turn on sound".
+        const hMissing = createHarness({}, { missingAudioContext: true, initialNewOrderIds: [201] });
+        await hMissing.flushMicrotasks();
+        assert.strictEqual(hMissing.doc.getElementById('sound-status').hidden, false);
+        assert.strictEqual(hMissing.doc.getElementById('sound-status').textContent, 'Tap anywhere to turn on sound');
+
+        // F. Warning banner starts hidden, shows on /current-orders/data poll failure, and hides on recovery.
+        const banner = h1.doc.getElementById('live-update-warning');
+        assert.strictEqual(banner.hidden, true);
+        h1.audioBehavior.pollReject = true;
+        await h1.runPoll();
+        assert.strictEqual(banner.hidden, false);
+        h1.audioBehavior.pollReject = false;
+        h1.audioBehavior.pollStatus = 500;
+        await h1.runPoll();
+        assert.strictEqual(banner.hidden, false);
+        h1.audioBehavior.pollStatus = 200;
+        await h1.runPoll();
+        assert.strictEqual(banner.hidden, true);
+
+        // G. Telephone bell ring uses two rapid-strike bell tones (~1s, loud with smooth fade) once per alert.
+        const hBell = createHarness({}, { initialState: 'running', initialNewOrderIds: [] });
+        await hBell.flushMicrotasks();
+        hBell.setNewOrderIds([302, 301]);
+        hBell.setPollOrders([
             {
-                order_number: 202,
+                order_number: 301,
                 status: 'New',
                 status_label: 'New',
-                customer_name: 'Order 202',
-                created_at_display: '01 Jan 2027, 10:10 AM IST',
+                customer_name: 'Bell Buyer 1',
+                created_at_display: '01 Jan 2027, 10:15 AM IST',
                 fulfillment_type: 'pickup',
                 fulfillment_label: 'Pickup',
                 delivery_address: null,
                 items: [{ product_name: 'Test Chicken', quantity_grams: 500 }],
                 total: '120.00',
-                actions: [{ status: 'Cancelled', label: 'Cancel' }],
+                actions: [{ status: 'Confirmed', label: 'Confirm' }],
+            },
+            {
+                order_number: 302,
+                status: 'New',
+                status_label: 'New',
+                customer_name: 'Bell Buyer 2',
+                created_at_display: '01 Jan 2027, 10:16 AM IST',
+                fulfillment_type: 'pickup',
+                fulfillment_label: 'Pickup',
+                delivery_address: null,
+                items: [{ product_name: 'Test Chicken', quantity_grams: 500 }],
+                total: '120.00',
+                actions: [{ status: 'Confirmed', label: 'Confirm' }],
             },
         ]);
-        await h2.runPoll();
-        assert.strictEqual(status2.textContent, 'Tap to enable sound');
-        assert.strictEqual(h2.audioLog.oscStarts, 0);
-
-        // User taps "Tap to enable sound" and browser now permits AudioContext.resume().
-        h2.audioBehavior.hangResume = false;
-        h2.audioBehavior.resumeToState = 'running';
-        status2.click();
-        await h2.flushMicrotasks();
-        assert.strictEqual(status2.textContent, 'Sound alerts on');
-        assert.ok(!status2.classList.contains('is-blocked'));
-        assert.strictEqual(h2.audioLog.oscStarts, 2);
-
-        // C. Reload when browser permanently rejects/blocks AudioContext on click too.
-        const h3 = createHarness({}, { throwOnCreate: true });
-        const btn3 = h3.doc.getElementById('enable-sound-btn');
-        const status3 = h3.doc.getElementById('sound-status');
-        btn3.click();
-        await h3.flushMicrotasks();
-        assert.strictEqual(btn3.getAttribute('aria-pressed'), 'true');
-        assert.strictEqual(status3.textContent, 'Tap to enable sound');
-
-        // D. Missing AudioContext API also prompts "Tap to enable sound".
-        const hMissing = createHarness(savedPrefs, { missingAudioContext: true });
-        assert.strictEqual(hMissing.doc.getElementById('sound-status').textContent, 'Tap to enable sound');
-
-        // E. Tapping elsewhere on page while blocked unlocks audio quietly without toggling off.
-        const hGesture = createHarness(savedPrefs, { initialState: 'suspended', hangResume: true });
-        assert.strictEqual(hGesture.doc.getElementById('sound-status').textContent, 'Tap to enable sound');
-        hGesture.audioBehavior.hangResume = false;
-        hGesture.audioBehavior.resumeToState = 'running';
-        hGesture.doc.querySelector('[data-order-number]').click();
-        await hGesture.flushMicrotasks();
-        assert.strictEqual(hGesture.doc.getElementById('sound-status').textContent, 'Sound alerts on');
-        assert.strictEqual(hGesture.audioLog.oscStarts, 0);
-
-        // F. Disabling sound alerts persists across reloads.
-        btn3.click();
-        await h3.flushMicrotasks();
-        assert.strictEqual(btn3.getAttribute('aria-pressed'), 'false');
-        assert.strictEqual(status3.textContent, 'Sound alerts off');
-        const offPrefs = Object.fromEntries(h3.storage.entries());
-
-        const h4 = createHarness(offPrefs, { initialState: 'suspended', hangResume: true });
-        assert.strictEqual(h4.doc.getElementById('enable-sound-btn').getAttribute('aria-pressed'), 'false');
-        assert.strictEqual(h4.doc.getElementById('sound-status').textContent, 'Sound alerts off');
+        await hBell.runPoll();
+        assert.strictEqual(hBell.audioLog.oscStarts, 2);
+        assert.strictEqual(hBell.audioLog.oscillators.length, 2);
+        assert.notStrictEqual(
+            hBell.audioLog.oscillators[0].freqs[0].val,
+            hBell.audioLog.oscillators[1].freqs[0].val
+        );
+        assert.ok(hBell.audioLog.oscillators.every(o => o.stops[0] >= 0.9 && o.stops[0] <= 1.2));
+        const masterGain = hBell.audioLog.gains[0];
+        assert.ok(masterGain.sets[0].val >= 0.5);
+        assert.ok(masterGain.ramps[0].val <= 0.01 && masterGain.ramps[0].at >= 0.9);
+        assert.ok(hBell.audioLog.gains[1].sets.length > 10);
+        assert.ok(hBell.audioLog.gains[2].sets.length > 10);
         """,
+        extra_env={"phoneAst": phone_ast},
+    )
+
+
+def test_staff_alerts_work_on_other_staff_pages_without_reload_and_deduplicate_across_pages(
+    app, client, login
+):
+    assert login().status_code == 302
+    phone_html = client.get("/phone-order").data.decode("utf-8")
+    products_html = client.get("/products").data.decode("utf-8")
+    current_html = client.get("/current-orders").data.decode("utf-8")
+
+    products_ast, _ = _extract_current_orders_dom_and_script(products_html)
+    current_ast, current_script = _extract_current_orders_dom_and_script(current_html)
+
+    _run_current_orders_js(
+        phone_html,
+        r"""
+        // 1. Staff starts filling a phone order; new order #55 arrives without reloading or losing form values.
+        const hPhone = createHarness({}, { initialState: 'running', initialNewOrderIds: [] });
+        await hPhone.flushMicrotasks();
+        const nameInput = hPhone.doc.getElementById('name');
+        nameInput.value = 'Half Filled Caller';
+        const banner = hPhone.doc.getElementById('staff-new-order-banner');
+        const bannerText = hPhone.doc.getElementById('staff-new-order-text');
+        const viewLink = banner.querySelector('.staff-alert-view-btn');
+        assert.strictEqual(banner.hidden, true);
+        assert.strictEqual(viewLink.getAttribute('href'), '/current-orders');
+
+        hPhone.setNewOrderIds([55]);
+        await hPhone.runPoll();
+        assert.strictEqual(banner.hidden, false);
+        assert.strictEqual(bannerText.textContent, 'New order #55');
+        assert.strictEqual(hPhone.audioLog.oscStarts, 2);
+        assert.strictEqual(nameInput.value, 'Half Filled Caller');
+
+        // Dismiss hides banner and does not repeat on subsequent polls for #55.
+        hPhone.doc.getElementById('staff-new-order-dismiss').click();
+        assert.strictEqual(banner.hidden, true);
+        await hPhone.runPoll();
+        assert.strictEqual(banner.hidden, true);
+        assert.strictEqual(hPhone.audioLog.oscStarts, 2);
+
+        // 2. Navigating to Current Orders does NOT repeat sound for #55.
+        const savedAfterPhone = Object.fromEntries(hPhone.storage.entries());
+        const hCurrent = createHarness(
+            savedAfterPhone,
+            { initialState: 'running', initialNewOrderIds: [55] },
+            ENV.currentAst,
+            ENV.currentScript
+        );
+        await hCurrent.flushMicrotasks();
+        assert.strictEqual(hCurrent.audioLog.oscStarts, 0);
+        assert.strictEqual(hCurrent.doc.getElementById('staff-new-order-banner').hidden, true);
+
+        // 3. Order #56 arrives DURING page change to Products -> still rings and shows banner immediately.
+        const hProducts = createHarness(
+            savedAfterPhone,
+            { initialState: 'running', initialNewOrderIds: [56, 55] },
+            ENV.productsAst,
+            ''
+        );
+        await hProducts.flushMicrotasks();
+        assert.strictEqual(hProducts.audioLog.oscStarts, 2);
+        assert.strictEqual(hProducts.doc.getElementById('staff-new-order-banner').hidden, false);
+        assert.strictEqual(hProducts.doc.getElementById('staff-new-order-text').textContent, 'New order #56');
+
+        // 4. Different shop IDs keep separate announced lists in localStorage.
+        const shop2Ast = JSON.parse(JSON.stringify(ENV.productsAst));
+        shop2Ast.attrs['data-shop-id'] = '2';
+        const hShop2 = createHarness(
+            Object.fromEntries(hProducts.storage.entries()),
+            { initialState: 'running', initialNewOrderIds: [55] },
+            shop2Ast,
+            ''
+        );
+        await hShop2.flushMicrotasks();
+        assert.ok(hShop2.storage.has('buddy_staff_announced_orders:1'));
+        assert.ok(hShop2.storage.has('buddy_staff_announced_orders:2'));
+        assert.strictEqual(hShop2.audioLog.oscStarts, 0);
+        """,
+        run_page_script=False,
+        extra_env={
+            "productsAst": products_ast,
+            "currentAst": current_ast,
+            "currentScript": current_script,
+        },
     )

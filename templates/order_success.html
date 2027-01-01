@@ -57,12 +57,18 @@
     </p>
 
     {% if tracking_url %}
-        <div class="flash-message">
+        <div
+            class="flash-message order-tracking-box"
+            id="order-tracking-save"
+            data-shop-subdomain="{{ shop.subdomain if shop else '' }}"
+            data-order-number="{{ order.order_number }}"
+            data-tracking-url="{{ tracking_url }}"
+        >
             <p>
                 <strong>Track your order anytime using this private link:</strong>
             </p>
             <p>
-                <a href="{{ tracking_url }}">View Live Order Status</a>
+                <a href="{{ tracking_url }}" class="btn btn-primary">View Live Order Status</a>
             </p>
         </div>
     {% endif %}

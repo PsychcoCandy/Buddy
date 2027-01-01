@@ -815,7 +815,7 @@ def register_shared_hooks(app):
         except Exception:
             pass
         log_caught_exception("unhandled_exception", error)
-        if request.path == "/current-orders/data":
+        if request.path in {"/current-orders/data", "/current-orders/new-ids"}:
             return jsonify(
                 {
                     "error": "Internal server error.",

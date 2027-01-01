@@ -11,10 +11,25 @@
         <h2>Current Orders</h2>
 
         <div class="current-orders-controls">
-            <button type="button" id="enable-sound-btn" aria-pressed="false">
-                Enable Sound Alerts
-            </button>
-            <span id="sound-status" class="sound-status" aria-live="polite">Sound alerts off</span>
+            <div class="sound-toggle-group">
+                <label for="sound-toggle" id="sound-toggle-label" class="sound-toggle-label">
+                    Sound alerts
+                </label>
+                <button
+                    type="button"
+                    id="sound-toggle"
+                    class="sound-switch"
+                    role="switch"
+                    aria-checked="true"
+                    aria-labelledby="sound-toggle-label"
+                >
+                    <span class="sound-switch-track" aria-hidden="true">
+                        <span class="sound-switch-thumb"></span>
+                    </span>
+                    <span class="sound-switch-state" id="sound-switch-state" aria-hidden="true">On</span>
+                </button>
+            </div>
+            <span id="sound-status" class="sound-status" aria-live="polite" hidden></span>
         </div>
     </div>
 
@@ -174,12 +189,9 @@
 <script>
 (() => {
     const POLL_INTERVAL_MS = 15000;
-    const SOUND_PREF_KEY = 'buddy_current_orders_sound_enabled';
     const root = document.getElementById('current-orders-root');
     const container = document.getElementById('current-orders-container');
     const warningBanner = document.getElementById('live-update-warning');
-    const soundBtn = document.getElementById('enable-sound-btn');
-    const soundStatus = document.getElementById('sound-status');
     const csrfToken = root.dataset.csrfToken || '';
     const currentPage = root.dataset.page || '1';
 
@@ -188,248 +200,6 @@
             .map(el => Number(el.dataset.orderNumber))
     );
     const highlightedOrders = new Set();
-
-    const loadSoundPreference = () => {
-        try {
-            return window.localStorage.getItem(SOUND_PREF_KEY) === 'true';
-        } catch (_err) {
-            return false;
-        }
-    };
-
-    const saveSoundPreference = (enabled) => {
-        try {
-            window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false');
-        } catch (_err) {
-            // Ignore storage access errors (e.g. restricted storage modes).
-        }
-    };
-
-    let soundEnabled = loadSoundPreference();
-    let audioBlocked = false;
-    let audioCtx = null;
-    let stateChangeBound = false;
-
-    const updateSoundUI = () => {
-        soundBtn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
-        soundBtn.textContent = soundEnabled ? 'Disable Sound Alerts' : 'Enable Sound Alerts';
-        if (!soundEnabled) {
-            soundStatus.textContent = 'Sound alerts off';
-            soundStatus.classList.remove('is-blocked');
-            soundStatus.removeAttribute('role');
-            soundStatus.removeAttribute('tabindex');
-            return;
-        }
-        if (audioBlocked) {
-            soundStatus.textContent = 'Tap to enable sound';
-            soundStatus.classList.add('is-blocked');
-            soundStatus.setAttribute('role', 'button');
-            soundStatus.setAttribute('tabindex', '0');
-            return;
-        }
-        soundStatus.textContent = 'Sound alerts on';
-        soundStatus.classList.remove('is-blocked');
-        soundStatus.removeAttribute('role');
-        soundStatus.removeAttribute('tabindex');
-    };
-
-    const setAudioBlocked = (blocked) => {
-        if (audioBlocked === blocked) return;
-        audioBlocked = blocked;
-        updateSoundUI();
-    };
-
-    const bindAudioStateListener = (ctx) => {
-        if (!ctx || stateChangeBound) return;
-        stateChangeBound = true;
-        if (typeof ctx.addEventListener === 'function') {
-            ctx.addEventListener('statechange', () => {
-                if (!soundEnabled) return;
-                setAudioBlocked(ctx.state !== 'running');
-            });
-        }
-    };
-
-    const tryStartAudioContextSync = (fromUserGesture) => {
-        const AudioCtor = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtor) {
-            setAudioBlocked(true);
-            return { ctx: null, ready: false };
-        }
-        try {
-            if (!audioCtx) {
-                audioCtx = new AudioCtor();
-                bindAudioStateListener(audioCtx);
-            }
-        } catch (_err) {
-            setAudioBlocked(true);
-            return { ctx: null, ready: false };
-        }
-        if (audioCtx.state === 'running') {
-            setAudioBlocked(false);
-            return { ctx: audioCtx, ready: true };
-        }
-        if (!fromUserGesture) {
-            setAudioBlocked(true);
-        }
-        return { ctx: audioCtx, ready: false };
-    };
-
-    const ensureAudioContext = (fromUserGesture = false) => {
-        const { ctx, ready } = tryStartAudioContextSync(fromUserGesture);
-        if (ready) {
-            return Promise.resolve(ctx);
-        }
-        if (!ctx || typeof ctx.resume !== 'function') {
-            setAudioBlocked(true);
-            return Promise.resolve(null);
-        }
-
-        let settled = false;
-        let pendingTimer = null;
-        if (fromUserGesture && typeof window.setTimeout === 'function') {
-            pendingTimer = window.setTimeout(() => {
-                if (!settled && soundEnabled && (!audioCtx || audioCtx.state !== 'running')) {
-                    setAudioBlocked(true);
-                }
-            }, 300);
-        }
-
-        try {
-            return Promise.resolve(ctx.resume())
-                .then(() => {
-                    settled = true;
-                    if (pendingTimer !== null && typeof window.clearTimeout === 'function') {
-                        window.clearTimeout(pendingTimer);
-                    }
-                    if (!soundEnabled) return null;
-                    if (audioCtx && audioCtx.state === 'running') {
-                        setAudioBlocked(false);
-                        return audioCtx;
-                    }
-                    setAudioBlocked(true);
-                    return null;
-                })
-                .catch(() => {
-                    settled = true;
-                    if (pendingTimer !== null && typeof window.clearTimeout === 'function') {
-                        window.clearTimeout(pendingTimer);
-                    }
-                    if (soundEnabled) {
-                        setAudioBlocked(true);
-                    }
-                    return null;
-                });
-        } catch (_err) {
-            settled = true;
-            if (pendingTimer !== null && typeof window.clearTimeout === 'function') {
-                window.clearTimeout(pendingTimer);
-            }
-            setAudioBlocked(true);
-            return Promise.resolve(null);
-        }
-    };
-
-    const playChime = (ctx) => {
-        if (!soundEnabled || !ctx || ctx.state !== 'running') {
-            if (soundEnabled) setAudioBlocked(true);
-            return false;
-        }
-        try {
-            const now = ctx.currentTime;
-            [880, 1174.66].forEach((freq, idx) => {
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-                gain.gain.setValueAtTime(0.15, now + idx * 0.14);
-                gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.18);
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-                osc.start(now + idx * 0.14);
-                osc.stop(now + idx * 0.14 + 0.2);
-            });
-            setAudioBlocked(false);
-            return true;
-        } catch (_err) {
-            setAudioBlocked(true);
-            return false;
-        }
-    };
-
-    const playAlertSound = (fromUserGesture = false) => {
-        if (!soundEnabled) return Promise.resolve(false);
-        const { ctx, ready } = tryStartAudioContextSync(fromUserGesture);
-        if (ready) {
-            return Promise.resolve(playChime(ctx));
-        }
-        return ensureAudioContext(fromUserGesture).then((resumedCtx) => {
-            if (!soundEnabled) return false;
-            if (!resumedCtx || resumedCtx.state !== 'running') {
-                setAudioBlocked(true);
-                return false;
-            }
-            return playChime(resumedCtx);
-        });
-    };
-
-    const unlockBlockedAudio = (playConfirmation) => {
-        if (!soundEnabled || !audioBlocked) return;
-        if (playConfirmation) {
-            playAlertSound(true);
-            return;
-        }
-        ensureAudioContext(true);
-    };
-
-    soundBtn.addEventListener('click', () => {
-        soundEnabled = !soundEnabled;
-        saveSoundPreference(soundEnabled);
-        if (!soundEnabled) {
-            audioBlocked = false;
-            updateSoundUI();
-            return;
-        }
-        audioBlocked = false;
-        updateSoundUI();
-        playAlertSound(true);
-    });
-
-    soundStatus.addEventListener('click', () => {
-        unlockBlockedAudio(true);
-    });
-
-    soundStatus.addEventListener('keydown', (event) => {
-        if (!soundEnabled || !audioBlocked) return;
-        if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            unlockBlockedAudio(true);
-        }
-    });
-
-    const handlePageGestureForSound = (event) => {
-        if (!soundEnabled || !audioBlocked) return;
-        if (
-            event &&
-            event.target &&
-            (event.target === soundBtn ||
-                (typeof soundBtn.contains === 'function' && soundBtn.contains(event.target)) ||
-                event.target === soundStatus ||
-                (typeof soundStatus.contains === 'function' && soundStatus.contains(event.target)))
-        ) {
-            return;
-        }
-        unlockBlockedAudio(false);
-    };
-
-    document.addEventListener('click', handlePageGestureForSound);
-    document.addEventListener('touchstart', handlePageGestureForSound, { passive: true });
-    document.addEventListener('keydown', handlePageGestureForSound);
-
-    updateSoundUI();
-    if (soundEnabled) {
-        ensureAudioContext(false);
-    }
 
     const createHiddenInput = (name, value) => {
         const input = document.createElement('input');
@@ -780,20 +550,15 @@
                 throw new Error('Invalid poll payload');
             }
 
-            let foundNewArrival = false;
             data.orders.forEach(order => {
                 if (!knownOrders.has(order.order_number)) {
                     knownOrders.add(order.order_number);
                     highlightedOrders.add(order.order_number);
-                    foundNewArrival = true;
                 }
             });
 
             warningBanner.hidden = true;
             renderOrders(data.orders);
-            if (foundNewArrival) {
-                playAlertSound(false);
-            }
         } catch (_err) {
             warningBanner.hidden = false;
         }

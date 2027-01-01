@@ -39,6 +39,7 @@
             <form
                 method="POST"
                 action="{{ customer_urls.update_cart }}"
+                class="cart-update-form"
             >
 
                 <input
@@ -55,26 +56,30 @@
 
                 <input type="hidden" name="cart_revision" value="{{ cart_revision }}">
 
-                <label>New quantity (grams):</label>
+                <label for="cart-qty-{{ item.product_id }}">New quantity (grams):</label>
 
-                <input
-                    type="number"
-                    name="quantity"
-                    value="{{ entered_quantity if error_product_id == item.product_id|string else item.quantity }}"
-                    min="1"
-                    max="100000"
-                    required
-                >
+                <div class="cart-update-controls">
+                    <input
+                        type="number"
+                        id="cart-qty-{{ item.product_id }}"
+                        name="quantity"
+                        value="{{ entered_quantity if error_product_id == item.product_id|string else item.quantity }}"
+                        min="1"
+                        max="100000"
+                        required
+                    >
 
-                <button type="submit" data-cart-submit>
-                    Update Quantity
-                </button>
+                    <button type="submit" data-cart-submit>
+                        Update Quantity
+                    </button>
+                </div>
 
             </form>
 
             <form
                 method="POST"
                 action="{{ customer_urls.remove_from_cart }}"
+                class="cart-remove-form"
             >
 
                 <input
@@ -113,10 +118,6 @@
 
     {% if has_unavailable_items %}
         <p>Remove unavailable products before checkout.</p>
-    {% else %}
-        <a href="{{ customer_urls.checkout }}">
-            Proceed to Checkout
-        </a>
     {% endif %}
 
 {% else %}
@@ -125,9 +126,17 @@
 
 {% endif %}
 
-<a href="{{ customer_urls.menu }}">
-    Continue Shopping
-</a>
+<div class="cart-actions">
+    {% if cart_items and not has_unavailable_items %}
+        <a href="{{ customer_urls.checkout }}" class="btn btn-primary">
+            Proceed to Checkout
+        </a>
+    {% endif %}
+
+    <a href="{{ customer_urls.menu }}" class="btn btn-secondary">
+        Continue Shopping
+    </a>
+</div>
 
 <p id="cart-bootstrap-status" data-csrf-token="{{ csrf_token }}" aria-live="polite"></p>
 

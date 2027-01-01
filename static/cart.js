@@ -1,4 +1,15 @@
 (() => {
+    document.querySelectorAll('.product-card form').forEach((form) => {
+        const input = form.querySelector('input[name="quantity"]');
+        if (!input) return;
+        form.querySelectorAll('.qty-preset-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const qty = btn.dataset.qty || '0';
+                input.value = qty === '0' ? '' : qty;
+            });
+        });
+    });
+
     const status = document.getElementById('cart-bootstrap-status');
     if (!status) return;
     const csrfToken = status.dataset.csrfToken || '';

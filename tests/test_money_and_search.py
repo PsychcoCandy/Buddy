@@ -47,15 +47,17 @@ def test_decimal_everywhere_and_two_decimal_display(
         db.session.add(other)
         db.session.commit()
 
-    # Home and menu display every price with 2 decimal places (even integer prices like 240.00)
+    # Home displays category links without product cards; menu displays every price with 2 decimal places
     home = client.get("/shop/alpha")
+    assert home.status_code == 200
+    assert b"product-card" not in home.data
+
     menu = client.get("/shop/alpha/menu")
-    for res in (home, menu):
-        assert res.status_code == 200
-        assert "₹240.00/kg".encode("utf-8") in res.data
-        assert "₹299.99/kg".encode("utf-8") in res.data
-        assert "₹240.0/kg".encode("utf-8") not in res.data
-        assert "₹240/kg".encode("utf-8") not in res.data
+    assert menu.status_code == 200
+    assert "₹240.00/kg".encode("utf-8") in menu.data
+    assert "₹299.99/kg".encode("utf-8") in menu.data
+    assert "₹240.0/kg".encode("utf-8") not in menu.data
+    assert "₹240/kg".encode("utf-8") not in menu.data
 
     # Cart calculations use exact Decimal arithmetic (no float rounding drift)
     set_cart(shop_id, product_id, quantity=333)

@@ -17,8 +17,11 @@
     <h1>{{ current_shop.name }}</h1>
     <h2>Manage Products</h2>
 
-    <p>
-        <a href="{{ url_for('new_product_page') }}">Add New Product</a>
+    <p class="products-page-actions">
+        <a href="{{ url_for('new_product_page') }}" class="btn btn-primary">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            <span>Add New Product</span>
+        </a>
     </p>
 
     {% if products %}

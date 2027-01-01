@@ -1,21 +1,22 @@
 {% extends "base.html" %}
+{% from "base.html" import render_customer_navbar %}
 
 {% block title %}{{ shop.shop_name if shop else "Buddy" }}{% endblock %}
 
 {% block navbar %}
-    <nav class="navbar">
-
-        <a class="brand" href="{{ customer_urls.home }}">
-            {{ shop.shop_name }}
-        </a>
-
-        <div class="nav-links">
-            <a href="{{ customer_urls.home }}">Home</a>
-            <a href="{{ customer_urls.menu }}">Menu</a>
-            <a href="{{ customer_urls.cart }}">
-                Cart{% if cart_item_count %} ({{ cart_item_count }}){% endif %}
-            </a>
-        </div>
-
-    </nav>
+    {% set ep = request.endpoint or '' %}
+    {% set active_nav = (
+        'home' if ep in ('home', 'shop') else
+        'menu' if ep in ('menu', 'shop_menu', 'add_to_cart', 'add_shop_cart_item') else
+        'cart' if (
+            ep in (
+                'cart', 'shop_cart', 'update_cart', 'update_shop_cart',
+                'remove_from_cart', 'remove_shop_cart_item',
+                'checkout', 'shop_checkout'
+            ) or (ep in ('place_order', 'place_shop_order') and not is_shop_order_success)
+        ) else
+        'my_orders' if ep in ('track_order', 'shop_track_order') else
+        ''
+    ) %}
+    {{ render_customer_navbar(shop, customer_urls, cart_item_count or 0, active_nav) }}
 {% endblock %}

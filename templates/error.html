@@ -1,25 +1,17 @@
 {% extends "base.html" %}
+{% from "base.html" import render_customer_navbar %}
 
 {% block title %}{{ title }}{% endblock %}
 
 {% block navbar %}
     {% if customer_urls and shop %}
-        <nav class="navbar">
-            <a class="brand" href="{{ customer_urls.home }}">
-                {{ shop.shop_name }}
-            </a>
-            <div class="nav-links">
-                <a href="{{ customer_urls.home }}">Home</a>
-                <a href="{{ customer_urls.menu }}">Menu</a>
-                <a href="{{ customer_urls.cart }}">Cart</a>
-            </div>
-        </nav>
+        {{ render_customer_navbar(shop, customer_urls, cart_item_count or 0, '') }}
     {% elif current_user and not is_customer_page %}
         <nav class="navbar">
             <a class="brand" href="/dashboard">BUDDY</a>
             <div class="nav-links">
                 <a href="/dashboard">Dashboard</a>
-                <a href="/orders">Orders</a>
+                <a href="/orders">Order History</a>
                 <a href="/current-orders">Current Orders</a>
                 <a href="/search-order">Search Orders</a>
                 {% if current_user.role == 'owner' %}

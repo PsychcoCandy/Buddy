@@ -111,29 +111,50 @@
         <fieldset class="fulfillment-fieldset">
             <legend>Order Type</legend>
 
-            <label class="radio-option" for="fulfillment_delivery">
-                <input
-                    type="radio"
-                    id="fulfillment_delivery"
-                    name="fulfillment_type"
-                    value="delivery"
-                    {% if form_values and form_values.get('fulfillment_type') == 'delivery' %}checked{% endif %}
-                    required
-                >
-                Delivery
-            </label>
+            <div class="fulfillment-cards">
+                <label class="fulfillment-card" for="fulfillment_delivery">
+                    <input
+                        type="radio"
+                        id="fulfillment_delivery"
+                        name="fulfillment_type"
+                        value="delivery"
+                        class="fulfillment-radio"
+                        {% if form_values and form_values.get('fulfillment_type') == 'delivery' %}checked{% endif %}
+                        required
+                    >
+                    <span class="fulfillment-card-content">
+                        <svg class="fulfillment-card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                            <rect x="2.5" y="7" width="6" height="5" rx="1"/>
+                            <path d="M3.5 14.5a3 3 0 0 1 5.5 0h5.5l1.5-5"/>
+                            <path d="M14 6.5h2.5l1.5 8.5"/>
+                            <path d="M10.5 12h4.5"/>
+                            <circle cx="6" cy="17.5" r="2.5"/>
+                            <circle cx="18" cy="17.5" r="2.5"/>
+                        </svg>
+                        <span class="fulfillment-card-label">Delivery</span>
+                    </span>
+                </label>
 
-            <label class="radio-option" for="fulfillment_pickup">
-                <input
-                    type="radio"
-                    id="fulfillment_pickup"
-                    name="fulfillment_type"
-                    value="pickup"
-                    {% if form_values and form_values.get('fulfillment_type') == 'pickup' %}checked{% endif %}
-                    required
-                >
-                Pickup
-            </label>
+                <label class="fulfillment-card" for="fulfillment_pickup">
+                    <input
+                        type="radio"
+                        id="fulfillment_pickup"
+                        name="fulfillment_type"
+                        value="pickup"
+                        class="fulfillment-radio"
+                        {% if form_values and form_values.get('fulfillment_type') == 'pickup' %}checked{% endif %}
+                        required
+                    >
+                    <span class="fulfillment-card-content">
+                        <svg class="fulfillment-card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                            <path d="M5 9h14l1 10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2L5 9Z"/>
+                            <path d="M9 9V6.5a3 3 0 0 1 6 0V9"/>
+                            <path d="M8.5 14.5h7"/>
+                        </svg>
+                        <span class="fulfillment-card-label">Pickup</span>
+                    </span>
+                </label>
+            </div>
         </fieldset>
 
         <div id="delivery-address-group">

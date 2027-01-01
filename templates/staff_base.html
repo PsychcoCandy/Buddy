@@ -20,7 +20,7 @@
 
 {% block shell %}
 {% set ep = request.endpoint or '' %}
-<div class="staff-layout" id="staff-layout">
+<div class="staff-layout" id="staff-layout" data-shop-id="{{ current_shop.id if current_shop else '' }}">
     <header class="staff-topbar">
         <div class="topbar-left">
             <button
@@ -120,12 +120,12 @@
             <a
                 href="/orders"
                 class="rail-link{% if ep in ('orders_page', 'order_details') %} is-active{% endif %}"
-                title="Orders"
-                aria-label="Orders"
+                title="Order History"
+                aria-label="Order History"
                 {% if ep in ('orders_page', 'order_details') %}aria-current="page"{% endif %}
             >
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M14 8H8"/><path d="M16 12H8"/><path d="M13 16H8"/></svg>
-                <span class="rail-label">Orders</span>
+                <span class="rail-label">Order History</span>
             </a>
 
             <a
@@ -172,10 +172,41 @@
 
     <main class="staff-main" id="main-content">
         <div class="staff-content">
+            <div
+                id="staff-sound-prompt"
+                class="sound-status is-blocked staff-sound-prompt"
+                role="button"
+                tabindex="0"
+                aria-live="polite"
+                hidden
+            >Tap anywhere to turn on sound</div>
+
+            <div
+                id="staff-new-order-banner"
+                class="notice-banner staff-alert-banner"
+                role="status"
+                aria-live="polite"
+                hidden
+            >
+                <div class="staff-alert-banner-row">
+                    <span class="staff-alert-banner-text" id="staff-new-order-text"></span>
+                    <div class="staff-alert-banner-actions">
+                        <a href="/current-orders" class="btn btn-primary staff-alert-view-btn">View</a>
+                        <button
+                            type="button"
+                            id="staff-new-order-dismiss"
+                            class="btn btn-secondary staff-alert-dismiss-btn"
+                            aria-label="Dismiss new order alert"
+                        >Dismiss</button>
+                    </div>
+                </div>
+            </div>
+
             {% block content %}{% endblock %}
         </div>
     </main>
 </div>
 
 <script src="{{ url_for('static', filename='staff.js') }}" defer></script>
+<script src="{{ url_for('static', filename='staff_alerts.js') }}" defer></script>
 {% endblock %}

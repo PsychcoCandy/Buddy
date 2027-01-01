@@ -10,30 +10,6 @@
 
     <h2>What would you like?</h2>
 
-    {% if products %}
-
-        <div class="product-grid">
-
-            {% for product in products %}
-
-                <div class="product-card">
-                    <img
-                        class="product-photo"
-                        src="{{ product_photo_url(product) }}"
-                        alt="{{ product.name }}"
-                        loading="lazy"
-                    >
-                    <h2>{{ product.name }}</h2>
-                    <p>{{ product.category }}</p>
-                    <p>₹{{ product.price | money }}/kg</p>
-                </div>
-
-            {% endfor %}
-
-        </div>
-
-    {% endif %}
-
     <div class="category-grid">
 
         <a
