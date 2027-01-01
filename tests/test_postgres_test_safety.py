@@ -329,14 +329,21 @@ def test_active_preflight_rejects_missing_or_wrong_schema_translate_map(
 
 def test_active_preflight_rejects_expected_buddy_tables_in_public(monkeypatch):
     monkeypatch.setenv("BUDDY_TEST_DATABASE_NAME", "buddy_integration")
-    session = FakeSession(results=active_preflight_results(
+    monkeypatch.setattr(
+        integration,
+        "read_database_identity",
+        lambda _url: ("buddy_integration", "127.0.0.1", "5432"),
+    )
+    results = active_preflight_results(
         public_rows=[SimpleNamespace(table_schema="public", table_name="orders")]
-    ))
+    )
+    results.insert(1, FakeIdentityResult())  # identity of the active connection
+    session = FakeSession(results=results)
     monkeypatch.setattr(integration.db, "session", session)
 
     with pytest.raises(pytest.skip.Exception, match="not isolated"):
         integration.assert_active_orm_preflight("buddy_integration_schema", False)
-    assert len(session.statements) == 4
+    assert len(session.statements) == 5
 
 
 def test_failed_active_preflight_prevents_metadata_creation(monkeypatch):
