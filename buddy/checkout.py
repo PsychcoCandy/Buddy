@@ -50,7 +50,9 @@ from buddy.shared import (
 from buddy.statuses import FULFILLMENT_TYPES
 
 
-ORDER_RATE_LIMIT = 5
+ORDER_IP_RATE_LIMIT = 20
+ORDER_PHONE_RATE_LIMIT = 5
+ORDER_RATE_LIMIT = ORDER_PHONE_RATE_LIMIT
 ORDER_RATE_WINDOW_SECONDS = 600
 MAX_DELIVERY_ADDRESS_LENGTH = 500
 CHECKOUT_KEY_MAX_LENGTH = 64
@@ -287,10 +289,10 @@ def create_shop_order(shop, use_host_routing):
         "".join(character for character in submitted_phone if character.isdigit())
         if isinstance(submitted_phone, str) else ""
     )
-    buckets = [(f"order:ip:{client_ip}", ORDER_RATE_LIMIT, ORDER_RATE_WINDOW_SECONDS)]
+    buckets = [(f"order:ip:{client_ip}", ORDER_IP_RATE_LIMIT, ORDER_RATE_WINDOW_SECONDS)]
     if phone_digits:
         buckets.append(
-            (f"order:phone:{phone_digits}", ORDER_RATE_LIMIT, ORDER_RATE_WINDOW_SECONDS)
+            (f"order:phone:{phone_digits}", ORDER_PHONE_RATE_LIMIT, ORDER_RATE_WINDOW_SECONDS)
         )
     allowed, retry_after = rate_limiter.check_and_record(buckets)
     if not allowed:

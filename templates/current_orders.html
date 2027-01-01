@@ -14,7 +14,7 @@
             <button type="button" id="enable-sound-btn" aria-pressed="false">
                 Enable Sound Alerts
             </button>
-            <span id="sound-status" class="sound-status">Sound alerts off</span>
+            <span id="sound-status" class="sound-status" aria-live="polite">Sound alerts off</span>
         </div>
     </div>
 
@@ -171,6 +171,7 @@
 <script>
 (() => {
     const POLL_INTERVAL_MS = 15000;
+    const SOUND_PREF_KEY = 'buddy_current_orders_sound_enabled';
     const root = document.getElementById('current-orders-root');
     const container = document.getElementById('current-orders-container');
     const warningBanner = document.getElementById('live-update-warning');
@@ -184,26 +185,154 @@
             .map(el => Number(el.dataset.orderNumber))
     );
     const highlightedOrders = new Set();
-    let soundEnabled = false;
-    let audioCtx = null;
 
-    const ensureAudioContext = () => {
-        const AudioCtor = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtor) return null;
-        if (!audioCtx) {
-            audioCtx = new AudioCtor();
+    const loadSoundPreference = () => {
+        try {
+            return window.localStorage.getItem(SOUND_PREF_KEY) === 'true';
+        } catch (_err) {
+            return false;
         }
-        if (audioCtx.state === 'suspended') {
-            audioCtx.resume().catch(() => {});
-        }
-        return audioCtx;
     };
 
-    const playAlertSound = () => {
-        if (!soundEnabled) return;
+    const saveSoundPreference = (enabled) => {
         try {
-            const ctx = ensureAudioContext();
-            if (!ctx) return;
+            window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false');
+        } catch (_err) {
+            // Ignore storage access errors (e.g. restricted storage modes).
+        }
+    };
+
+    let soundEnabled = loadSoundPreference();
+    let audioBlocked = false;
+    let audioCtx = null;
+    let stateChangeBound = false;
+
+    const updateSoundUI = () => {
+        soundBtn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+        soundBtn.textContent = soundEnabled ? 'Disable Sound Alerts' : 'Enable Sound Alerts';
+        if (!soundEnabled) {
+            soundStatus.textContent = 'Sound alerts off';
+            soundStatus.classList.remove('is-blocked');
+            soundStatus.removeAttribute('role');
+            soundStatus.removeAttribute('tabindex');
+            return;
+        }
+        if (audioBlocked) {
+            soundStatus.textContent = 'Tap to enable sound';
+            soundStatus.classList.add('is-blocked');
+            soundStatus.setAttribute('role', 'button');
+            soundStatus.setAttribute('tabindex', '0');
+            return;
+        }
+        soundStatus.textContent = 'Sound alerts on';
+        soundStatus.classList.remove('is-blocked');
+        soundStatus.removeAttribute('role');
+        soundStatus.removeAttribute('tabindex');
+    };
+
+    const setAudioBlocked = (blocked) => {
+        if (audioBlocked === blocked) return;
+        audioBlocked = blocked;
+        updateSoundUI();
+    };
+
+    const bindAudioStateListener = (ctx) => {
+        if (!ctx || stateChangeBound) return;
+        stateChangeBound = true;
+        if (typeof ctx.addEventListener === 'function') {
+            ctx.addEventListener('statechange', () => {
+                if (!soundEnabled) return;
+                setAudioBlocked(ctx.state !== 'running');
+            });
+        }
+    };
+
+    const tryStartAudioContextSync = (fromUserGesture) => {
+        const AudioCtor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtor) {
+            setAudioBlocked(true);
+            return { ctx: null, ready: false };
+        }
+        try {
+            if (!audioCtx) {
+                audioCtx = new AudioCtor();
+                bindAudioStateListener(audioCtx);
+            }
+        } catch (_err) {
+            setAudioBlocked(true);
+            return { ctx: null, ready: false };
+        }
+        if (audioCtx.state === 'running') {
+            setAudioBlocked(false);
+            return { ctx: audioCtx, ready: true };
+        }
+        if (!fromUserGesture) {
+            setAudioBlocked(true);
+        }
+        return { ctx: audioCtx, ready: false };
+    };
+
+    const ensureAudioContext = (fromUserGesture = false) => {
+        const { ctx, ready } = tryStartAudioContextSync(fromUserGesture);
+        if (ready) {
+            return Promise.resolve(ctx);
+        }
+        if (!ctx || typeof ctx.resume !== 'function') {
+            setAudioBlocked(true);
+            return Promise.resolve(null);
+        }
+
+        let settled = false;
+        let pendingTimer = null;
+        if (fromUserGesture && typeof window.setTimeout === 'function') {
+            pendingTimer = window.setTimeout(() => {
+                if (!settled && soundEnabled && (!audioCtx || audioCtx.state !== 'running')) {
+                    setAudioBlocked(true);
+                }
+            }, 300);
+        }
+
+        try {
+            return Promise.resolve(ctx.resume())
+                .then(() => {
+                    settled = true;
+                    if (pendingTimer !== null && typeof window.clearTimeout === 'function') {
+                        window.clearTimeout(pendingTimer);
+                    }
+                    if (!soundEnabled) return null;
+                    if (audioCtx && audioCtx.state === 'running') {
+                        setAudioBlocked(false);
+                        return audioCtx;
+                    }
+                    setAudioBlocked(true);
+                    return null;
+                })
+                .catch(() => {
+                    settled = true;
+                    if (pendingTimer !== null && typeof window.clearTimeout === 'function') {
+                        window.clearTimeout(pendingTimer);
+                    }
+                    if (soundEnabled) {
+                        setAudioBlocked(true);
+                    }
+                    return null;
+                });
+        } catch (_err) {
+            settled = true;
+            if (pendingTimer !== null && typeof window.clearTimeout === 'function') {
+                window.clearTimeout(pendingTimer);
+            }
+            setAudioBlocked(true);
+            return Promise.resolve(null);
+        }
+    };
+
+    const playChime = (ctx) => {
+        if (!soundEnabled || !ctx || ctx.state !== 'running') {
+            if (soundEnabled) setAudioBlocked(true);
+            return false;
+        }
+        try {
             const now = ctx.currentTime;
             [880, 1174.66].forEach((freq, idx) => {
                 const osc = ctx.createOscillator();
@@ -217,21 +346,87 @@
                 osc.start(now + idx * 0.14);
                 osc.stop(now + idx * 0.14 + 0.2);
             });
+            setAudioBlocked(false);
+            return true;
         } catch (_err) {
-            // Audio playback is optional when browser policy or hardware blocks it.
+            setAudioBlocked(true);
+            return false;
         }
+    };
+
+    const playAlertSound = (fromUserGesture = false) => {
+        if (!soundEnabled) return Promise.resolve(false);
+        const { ctx, ready } = tryStartAudioContextSync(fromUserGesture);
+        if (ready) {
+            return Promise.resolve(playChime(ctx));
+        }
+        return ensureAudioContext(fromUserGesture).then((resumedCtx) => {
+            if (!soundEnabled) return false;
+            if (!resumedCtx || resumedCtx.state !== 'running') {
+                setAudioBlocked(true);
+                return false;
+            }
+            return playChime(resumedCtx);
+        });
+    };
+
+    const unlockBlockedAudio = (playConfirmation) => {
+        if (!soundEnabled || !audioBlocked) return;
+        if (playConfirmation) {
+            playAlertSound(true);
+            return;
+        }
+        ensureAudioContext(true);
     };
 
     soundBtn.addEventListener('click', () => {
         soundEnabled = !soundEnabled;
-        soundBtn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
-        soundBtn.textContent = soundEnabled ? 'Disable Sound Alerts' : 'Enable Sound Alerts';
-        soundStatus.textContent = soundEnabled ? 'Sound alerts on' : 'Sound alerts off';
-        if (soundEnabled) {
-            ensureAudioContext();
-            playAlertSound();
+        saveSoundPreference(soundEnabled);
+        if (!soundEnabled) {
+            audioBlocked = false;
+            updateSoundUI();
+            return;
+        }
+        audioBlocked = false;
+        updateSoundUI();
+        playAlertSound(true);
+    });
+
+    soundStatus.addEventListener('click', () => {
+        unlockBlockedAudio(true);
+    });
+
+    soundStatus.addEventListener('keydown', (event) => {
+        if (!soundEnabled || !audioBlocked) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            unlockBlockedAudio(true);
         }
     });
+
+    const handlePageGestureForSound = (event) => {
+        if (!soundEnabled || !audioBlocked) return;
+        if (
+            event &&
+            event.target &&
+            (event.target === soundBtn ||
+                (typeof soundBtn.contains === 'function' && soundBtn.contains(event.target)) ||
+                event.target === soundStatus ||
+                (typeof soundStatus.contains === 'function' && soundStatus.contains(event.target)))
+        ) {
+            return;
+        }
+        unlockBlockedAudio(false);
+    };
+
+    document.addEventListener('click', handlePageGestureForSound);
+    document.addEventListener('touchstart', handlePageGestureForSound, { passive: true });
+    document.addEventListener('keydown', handlePageGestureForSound);
+
+    updateSoundUI();
+    if (soundEnabled) {
+        ensureAudioContext(false);
+    }
 
     const createHiddenInput = (name, value) => {
         const input = document.createElement('input');
@@ -241,23 +436,74 @@
         return input;
     };
 
-    const buildOrderCard = (order) => {
-        const card = document.createElement('div');
-        card.className = 'current-order-card';
-        if (order.status === 'New') {
-            card.classList.add('is-new-order');
-        }
-        if (highlightedOrders.has(order.order_number) && order.status === 'New') {
-            card.classList.add('new-order-highlight');
-        }
-        card.dataset.orderNumber = String(order.order_number);
+    const normalizeText = (text) => (text || '').replace(/\s+/g, ' ').trim();
 
-        const header = document.createElement('div');
-        header.className = 'order-header';
+    const containsActiveElement = (node) => {
+        const active = document.activeElement;
+        return Boolean(
+            active &&
+            node &&
+            (node === active || (typeof node.contains === 'function' && node.contains(active)))
+        );
+    };
+
+    const reconcileChildren = (parent, desiredNodes) => {
+        const desiredSet = new Set(desiredNodes);
+        Array.from(parent.children).forEach(child => {
+            if (!desiredSet.has(child)) {
+                parent.removeChild(child);
+            }
+        });
+        desiredNodes.forEach((desired, idx) => {
+            const currentAtIdx = parent.children[idx] || null;
+            if (currentAtIdx === desired) return;
+            if (desired.parentNode === parent && containsActiveElement(desired)) {
+                let remaining = parent.children.length;
+                while (remaining-- > 0 && parent.children[idx] && parent.children[idx] !== desired) {
+                    parent.insertBefore(parent.children[idx], desired.nextSibling);
+                }
+                return;
+            }
+            parent.insertBefore(desired, currentAtIdx);
+        });
+    };
+
+    const findDirectChildByClass = (parent, className) =>
+        Array.from(parent.children).find(
+            child => child.classList && child.classList.contains(className)
+        ) || null;
+
+    const findInputByName = (form, name) =>
+        Array.from(form.querySelectorAll('input')).find(input => input.name === name) || null;
+
+    const syncHeader = (header, order) => {
+        const expectedNumText = `#${order.order_number}`;
+        const needsNewBadge = order.status === 'New';
+        const expectedStatusText = needsNewBadge
+            ? `NEW ${order.status_label}`
+            : order.status_label;
+        const currentNum = header.children[0];
+        const currentStatus = header.children[1];
+        const hasBadge = Boolean(
+            currentStatus &&
+            Array.from(currentStatus.children).some(
+                el => el.classList && el.classList.contains('new-order-badge')
+            )
+        );
+        if (
+            currentNum &&
+            currentStatus &&
+            normalizeText(currentNum.textContent) === expectedNumText &&
+            hasBadge === needsNewBadge &&
+            normalizeText(currentStatus.textContent) === normalizeText(expectedStatusText)
+        ) {
+            return;
+        }
+        header.textContent = '';
         const numStrong = document.createElement('strong');
-        numStrong.textContent = `#${order.order_number}`;
+        numStrong.textContent = expectedNumText;
         const statusSpan = document.createElement('span');
-        if (order.status === 'New') {
+        if (needsNewBadge) {
             const badge = document.createElement('span');
             badge.className = 'new-order-badge';
             badge.textContent = 'NEW';
@@ -267,126 +513,241 @@
         statusSpan.appendChild(document.createTextNode(order.status_label));
         header.appendChild(numStrong);
         header.appendChild(statusSpan);
-        card.appendChild(header);
+    };
 
-        const custDiv = document.createElement('div');
-        custDiv.className = 'customer-name';
-        custDiv.textContent = order.customer_name;
-        card.appendChild(custDiv);
-
-        const timeDiv = document.createElement('div');
-        timeDiv.className = 'order-time';
-        timeDiv.textContent = order.created_at_display;
-        card.appendChild(timeDiv);
-
-        const fulfillDiv = document.createElement('div');
-        fulfillDiv.className = 'order-fulfillment';
+    const syncFulfillment = (fulfillDiv, order) => {
+        const expectedLabel = order.fulfillment_label;
+        const expectedAddress = order.delivery_address ? `Address: ${order.delivery_address}` : null;
+        const currentSpan = fulfillDiv.children[0];
+        const currentAddr = findDirectChildByClass(fulfillDiv, 'order-address');
+        const matchesLabel = currentSpan && normalizeText(currentSpan.textContent) === normalizeText(expectedLabel);
+        const matchesAddr = expectedAddress
+            ? (currentAddr && normalizeText(currentAddr.textContent) === normalizeText(expectedAddress))
+            : !currentAddr;
+        if (matchesLabel && matchesAddr) {
+            return;
+        }
+        fulfillDiv.textContent = '';
         const fulfillSpan = document.createElement('span');
-        fulfillSpan.textContent = order.fulfillment_label;
+        fulfillSpan.textContent = expectedLabel;
         fulfillDiv.appendChild(fulfillSpan);
-        if (order.delivery_address) {
+        if (expectedAddress) {
             const addrDiv = document.createElement('div');
             addrDiv.className = 'order-address';
-            addrDiv.textContent = `Address: ${order.delivery_address}`;
+            addrDiv.textContent = expectedAddress;
             fulfillDiv.appendChild(addrDiv);
         }
-        card.appendChild(fulfillDiv);
+    };
 
-        const itemsDiv = document.createElement('div');
-        itemsDiv.className = 'order-items';
-        order.items.forEach(item => {
+    const syncItems = (itemsDiv, order) => {
+        const expectedLines = order.items.map(item => `${item.product_name} — ${item.quantity_grams}g`);
+        const currentChildren = Array.from(itemsDiv.children);
+        const unchanged =
+            currentChildren.length === expectedLines.length &&
+            currentChildren.every((el, idx) => normalizeText(el.textContent) === normalizeText(expectedLines[idx]));
+        if (unchanged) {
+            return;
+        }
+        itemsDiv.textContent = '';
+        expectedLines.forEach(text => {
             const line = document.createElement('div');
-            line.textContent = `${item.product_name} — ${item.quantity_grams}g`;
+            line.textContent = text;
             itemsDiv.appendChild(line);
         });
-        card.appendChild(itemsDiv);
+    };
 
-        const totalDiv = document.createElement('div');
-        totalDiv.className = 'order-total';
-        totalDiv.textContent = `₹${order.total}`;
-        card.appendChild(totalDiv);
+    const buildCancelDetails = (orderNumber, label) => {
+        const details = document.createElement('details');
+        details.className = 'cancel-details';
+        const summary = document.createElement('summary');
+        summary.className = 'cancel-summary-btn';
+        summary.textContent = label;
+        details.appendChild(summary);
 
-        const actionsDiv = document.createElement('div');
-        actionsDiv.className = 'order-actions';
-        order.actions.forEach(action => {
-            if (action.status === 'Cancelled') {
-                const details = document.createElement('details');
-                details.className = 'cancel-details';
-                const summary = document.createElement('summary');
-                summary.className = 'cancel-summary-btn';
-                summary.textContent = action.label;
-                details.appendChild(summary);
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = '/update-status';
+        form.className = 'cancel-form';
+        form.appendChild(createHiddenInput('csrf_token', csrfToken));
+        form.appendChild(createHiddenInput('order_number', String(orderNumber)));
+        form.appendChild(createHiddenInput('status', 'Cancelled'));
 
-                const form = document.createElement('form');
-                form.method = 'POST';
-                form.action = '/update-status';
-                form.className = 'cancel-form';
-                form.appendChild(createHiddenInput('csrf_token', csrfToken));
-                form.appendChild(createHiddenInput('order_number', String(order.order_number)));
-                form.appendChild(createHiddenInput('status', 'Cancelled'));
+        const reasonLabel = document.createElement('label');
+        const inputId = `cancel-reason-${orderNumber}`;
+        reasonLabel.setAttribute('for', inputId);
+        reasonLabel.textContent = 'Reason for cancellation:';
+        form.appendChild(reasonLabel);
 
-                const label = document.createElement('label');
-                const inputId = `cancel-reason-${order.order_number}`;
-                label.setAttribute('for', inputId);
-                label.textContent = 'Reason for cancellation:';
-                form.appendChild(label);
+        const reasonInput = document.createElement('input');
+        reasonInput.type = 'text';
+        reasonInput.id = inputId;
+        reasonInput.name = 'cancellation_reason';
+        reasonInput.maxLength = 500;
+        reasonInput.required = true;
+        reasonInput.placeholder = 'Enter reason';
+        form.appendChild(reasonInput);
 
-                const reasonInput = document.createElement('input');
-                reasonInput.type = 'text';
-                reasonInput.id = inputId;
-                reasonInput.name = 'cancellation_reason';
-                reasonInput.maxLength = 500;
-                reasonInput.required = true;
-                reasonInput.placeholder = 'Enter reason';
-                form.appendChild(reasonInput);
-
-                const btn = document.createElement('button');
-                btn.type = 'submit';
-                btn.className = 'cancel-confirm-btn';
-                btn.textContent = 'Confirm Cancel';
-                btn.addEventListener('click', (event) => {
-                    if (!window.confirm('Are you sure you want to cancel this order?')) {
-                        event.preventDefault();
-                    }
-                });
-                form.appendChild(btn);
-                details.appendChild(form);
-                actionsDiv.appendChild(details);
-                return;
+        const btn = document.createElement('button');
+        btn.type = 'submit';
+        btn.className = 'cancel-confirm-btn';
+        btn.textContent = 'Confirm Cancel';
+        btn.addEventListener('click', (event) => {
+            if (!window.confirm('Are you sure you want to cancel this order?')) {
+                event.preventDefault();
             }
-            const form = document.createElement('form');
-            form.method = 'POST';
-            form.action = '/update-status';
-            form.appendChild(createHiddenInput('csrf_token', csrfToken));
-            form.appendChild(createHiddenInput('order_number', String(order.order_number)));
-            form.appendChild(createHiddenInput('status', action.status));
-            const btn = document.createElement('button');
-            btn.type = 'submit';
-            btn.textContent = action.label;
-            form.appendChild(btn);
-            actionsDiv.appendChild(form);
         });
-        card.appendChild(actionsDiv);
+        form.appendChild(btn);
+        details.appendChild(form);
+        return details;
+    };
 
+    const buildStatusForm = (orderNumber, action) => {
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = '/update-status';
+        form.appendChild(createHiddenInput('csrf_token', csrfToken));
+        form.appendChild(createHiddenInput('order_number', String(orderNumber)));
+        form.appendChild(createHiddenInput('status', action.status));
+        const btn = document.createElement('button');
+        btn.type = 'submit';
+        btn.textContent = action.label;
+        form.appendChild(btn);
+        return form;
+    };
+
+    const syncActions = (actionsDiv, order) => {
+        const existingCancelDetails = findDirectChildByClass(actionsDiv, 'cancel-details');
+        const existingActionForms = new Map();
+        Array.from(actionsDiv.children).forEach(child => {
+            if (child.tagName === 'FORM') {
+                const statusInput = findInputByName(child, 'status');
+                if (statusInput) {
+                    existingActionForms.set(statusInput.value, child);
+                }
+            }
+        });
+
+        const desiredNodes = order.actions.map(action => {
+            if (action.status === 'Cancelled') {
+                if (existingCancelDetails) {
+                    const summary = existingCancelDetails.querySelector('summary');
+                    if (summary && normalizeText(summary.textContent) !== normalizeText(action.label)) {
+                        summary.textContent = action.label;
+                    }
+                    const csrfInput = findInputByName(existingCancelDetails, 'csrf_token');
+                    if (csrfInput && csrfInput.value !== csrfToken) {
+                        csrfInput.value = csrfToken;
+                    }
+                    return existingCancelDetails;
+                }
+                return buildCancelDetails(order.order_number, action.label);
+            }
+
+            const existingForm = existingActionForms.get(action.status);
+            if (existingForm) {
+                const btn = existingForm.querySelector('button[type="submit"]') || existingForm.querySelector('button');
+                if (btn && normalizeText(btn.textContent) !== normalizeText(action.label)) {
+                    btn.textContent = action.label;
+                }
+                const csrfInput = findInputByName(existingForm, 'csrf_token');
+                if (csrfInput && csrfInput.value !== csrfToken) {
+                    csrfInput.value = csrfToken;
+                }
+                return existingForm;
+            }
+            return buildStatusForm(order.order_number, action);
+        });
+
+        reconcileChildren(actionsDiv, desiredNodes);
+    };
+
+    const syncOrderCard = (card, order) => {
+        const isNew = order.status === 'New';
+        const isHighlighted = isNew && highlightedOrders.has(order.order_number);
+        card.classList.toggle('is-new-order', isNew);
+        card.classList.toggle('new-order-highlight', isHighlighted);
+        card.dataset.orderNumber = String(order.order_number);
+
+        syncHeader(findDirectChildByClass(card, 'order-header'), order);
+
+        const custDiv = findDirectChildByClass(card, 'customer-name');
+        if (normalizeText(custDiv.textContent) !== normalizeText(order.customer_name)) {
+            custDiv.textContent = order.customer_name;
+        }
+
+        const timeDiv = findDirectChildByClass(card, 'order-time');
+        if (normalizeText(timeDiv.textContent) !== normalizeText(order.created_at_display)) {
+            timeDiv.textContent = order.created_at_display;
+        }
+
+        syncFulfillment(findDirectChildByClass(card, 'order-fulfillment'), order);
+        syncItems(findDirectChildByClass(card, 'order-items'), order);
+
+        const totalDiv = findDirectChildByClass(card, 'order-total');
+        const expectedTotal = `₹${order.total}`;
+        if (normalizeText(totalDiv.textContent) !== normalizeText(expectedTotal)) {
+            totalDiv.textContent = expectedTotal;
+        }
+
+        syncActions(findDirectChildByClass(card, 'order-actions'), order);
+    };
+
+    const buildOrderCard = (order) => {
+        const card = document.createElement('div');
+        card.className = 'current-order-card';
+        card.dataset.orderNumber = String(order.order_number);
+
+        ['order-header', 'customer-name', 'order-time', 'order-fulfillment', 'order-items', 'order-total', 'order-actions']
+            .forEach(className => {
+                const div = document.createElement('div');
+                div.className = className;
+                card.appendChild(div);
+            });
+
+        syncOrderCard(card, order);
         return card;
     };
 
     const renderOrders = (orders) => {
-        container.textContent = '';
         if (!orders || orders.length === 0) {
+            const existingEmpty = document.getElementById('no-current-orders');
+            if (existingEmpty && existingEmpty.parentNode === container && container.children.length === 1) {
+                return;
+            }
+            container.textContent = '';
             const empty = document.createElement('p');
             empty.id = 'no-current-orders';
             empty.textContent = 'No current orders.';
             container.appendChild(empty);
             return;
         }
-        const grid = document.createElement('div');
-        grid.className = 'current-orders-grid';
-        grid.id = 'current-orders-grid';
-        orders.forEach(order => {
-            grid.appendChild(buildOrderCard(order));
+
+        let grid = document.getElementById('current-orders-grid');
+        if (!grid || grid.parentNode !== container) {
+            container.textContent = '';
+            grid = document.createElement('div');
+            grid.className = 'current-orders-grid';
+            grid.id = 'current-orders-grid';
+            container.appendChild(grid);
+        }
+
+        const existingCards = new Map();
+        Array.from(grid.children).forEach(card => {
+            if (card.dataset && card.dataset.orderNumber) {
+                existingCards.set(Number(card.dataset.orderNumber), card);
+            }
         });
-        container.appendChild(grid);
+
+        const desiredCards = orders.map(order => {
+            const existingCard = existingCards.get(order.order_number);
+            if (existingCard) {
+                syncOrderCard(existingCard, order);
+                return existingCard;
+            }
+            return buildOrderCard(order);
+        });
+
+        reconcileChildren(grid, desiredCards);
     };
 
     const pollCurrentOrders = async () => {
@@ -416,7 +777,7 @@
             warningBanner.hidden = true;
             renderOrders(data.orders);
             if (foundNewArrival) {
-                playAlertSound();
+                playAlertSound(false);
             }
         } catch (_err) {
             warningBanner.hidden = false;

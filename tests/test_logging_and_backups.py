@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import sys
+import tarfile
 
 import pytest
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -405,6 +406,128 @@ def test_backup_script_rejects_sqlite_and_cleans_tmp_on_pg_dump_failure(
     assert not list(tmp_path.glob("*.dump"))
 
 
+def test_backup_script_archives_product_photos_and_prunes_old_photo_archives(
+    tmp_path, monkeypatch
+):
+    out_dir = tmp_path / "backups"
+    upload_dir = tmp_path / "uploads"
+    products_dir = upload_dir / "products"
+    products_dir.mkdir(parents=True)
+    photo_a = products_dir / ("a" * 32 + ".jpg")
+    photo_b = products_dir / ("b" * 32 + ".png")
+    temp_upload = products_dir / ("." + "c" * 32 + ".png.123456.tmp")
+    photo_a.write_bytes(b"fake-jpeg-bytes")
+    photo_b.write_bytes(b"fake-png-bytes")
+    temp_upload.write_bytes(b"in-flight-temp")
+
+    out_dir.mkdir(parents=True)
+    old_dump = out_dir / "buddy_backup_20261201T000000Z.dump"
+    old_photos = out_dir / "buddy_photos_20261201T000000Z.tar.gz"
+    recent_photos = out_dir / "buddy_photos_20261225T000000Z.tar.gz"
+    unrelated_file = out_dir / "notes.txt"
+    old_dump.write_bytes(b"old-dump")
+    old_photos.write_bytes(b"old-photos")
+    recent_photos.write_bytes(b"recent-photos")
+    unrelated_file.write_text("keep me", encoding="utf-8")
+
+    fixed_now = datetime(2026, 12, 30, 18, 0, 0, tzinfo=timezone.utc)
+    old_ts = (fixed_now - timedelta(days=29)).timestamp()
+    recent_ts = (fixed_now - timedelta(days=5)).timestamp()
+    for p in (old_dump, old_photos, unrelated_file):
+        os.utime(p, (old_ts, old_ts))
+    os.utime(recent_photos, (recent_ts, recent_ts))
+
+    def fake_run(cmd, **_kwargs):
+        file_arg = next(arg for arg in cmd if arg.startswith("--file="))
+        Path(file_arg.split("=", 1)[1]).write_bytes(b"PGDMP-with-photos")
+        return type("Result", (), {"returncode": 0, "stderr": "", "stdout": ""})()
+
+    monkeypatch.setattr(backup_db.subprocess, "run", fake_run)
+
+    result = backup_db.run_backup(
+        "postgresql://buddy@localhost/buddy",
+        output_dir=out_dir,
+        keep_days=14,
+        upload_dir=upload_dir,
+        now=fixed_now,
+    )
+
+    assert result["backup_path"].name == "buddy_backup_20261230T180000Z.dump"
+    photos_archive = result["photos_backup_path"]
+    assert photos_archive is not None
+    assert photos_archive.name == "buddy_photos_20261230T180000Z.tar.gz"
+    assert result["photo_count"] == 2
+    assert result["photos_size_bytes"] > 0
+
+    with tarfile.open(photos_archive, "r:gz") as tar:
+        names = tar.getnames()
+        assert "products" in names
+        assert f"products/{photo_a.name}" in names
+        assert f"products/{photo_b.name}" in names
+        assert all(".tmp" not in name for name in names)
+        restore_dir = tmp_path / "restored_uploads"
+        restore_dir.mkdir()
+        tar.extractall(restore_dir, filter="data")
+
+    assert (restore_dir / "products" / photo_a.name).read_bytes() == b"fake-jpeg-bytes"
+    assert (restore_dir / "products" / photo_b.name).read_bytes() == b"fake-png-bytes"
+    assert not old_dump.exists()
+    assert not old_photos.exists()
+    assert recent_photos.exists()
+    assert unrelated_file.exists()
+    assert set(result["pruned_paths"]) == {old_dump, old_photos}
+    assert not list(out_dir.glob("*.tmp"))
+
+
+def test_backup_script_cli_covers_upload_dir_env_empty_dir_and_cleans_on_failure(
+    tmp_path, monkeypatch, capsys
+):
+    out_dir = tmp_path / "backups"
+    upload_dir = tmp_path / "missing_uploads_yet"
+
+    def fake_run(cmd, **_kwargs):
+        file_arg = next(arg for arg in cmd if arg.startswith("--file="))
+        Path(file_arg.split("=", 1)[1]).write_bytes(b"PGDMP-cli")
+        return type("Result", (), {"returncode": 0, "stderr": "", "stdout": ""})()
+
+    monkeypatch.setattr(backup_db, "load_dotenv", lambda: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://buddy@localhost/buddy")
+    monkeypatch.setenv("BUDDY_UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setattr(backup_db.subprocess, "run", fake_run)
+
+    # Fresh deployment without an uploads directory still produces a valid empty products archive.
+    assert backup_db.main(["--output-dir", str(out_dir), "--keep-days", "14"]) == 0
+    stdout = capsys.readouterr().out
+    assert "product photos written:" in stdout
+    assert "0 file(s)" in stdout
+    dumps = list(out_dir.glob("buddy_backup_*.dump"))
+    photo_archives = list(out_dir.glob("buddy_photos_*.tar.gz"))
+    assert len(dumps) == 1
+    assert len(photo_archives) == 1
+    with tarfile.open(photo_archives[0], "r:gz") as tar:
+        assert tar.getnames() == ["products"]
+
+    # If photo archiving fails after pg_dump succeeds, both .tmp files are removed and existing backups stay intact.
+    def fail_archive(*_args, **_kwargs):
+        raise backup_db.BackupError("disk full during tar")
+
+    monkeypatch.setattr(backup_db, "archive_product_photos", fail_archive)
+    assert backup_db.main(["--output-dir", str(out_dir), "--keep-days", "14"]) == 1
+    assert len(list(out_dir.glob("buddy_backup_*.dump"))) == 1
+    assert len(list(out_dir.glob("buddy_photos_*.tar.gz"))) == 1
+    assert not list(out_dir.glob("*.tmp"))
+
+    # A file path instead of a directory for upload_dir is rejected cleanly.
+    bad_upload_path = tmp_path / "not_a_dir"
+    bad_upload_path.write_text("oops", encoding="utf-8")
+    with pytest.raises(backup_db.BackupError, match="not a directory"):
+        backup_db.run_backup(
+            "postgresql://buddy@localhost/buddy",
+            output_dir=out_dir,
+            upload_dir=bad_upload_path,
+        )
+
+
 def test_deployment_docs_cover_backup_scheduling_and_restore():
     docs = (Path(__file__).resolve().parent.parent / "DEPLOYMENT.md").read_text(
         encoding="utf-8"
@@ -413,3 +536,8 @@ def test_deployment_docs_cover_backup_scheduling_and_restore():
     assert "cron" in docs
     assert "Task Scheduler" in docs
     assert "pg_restore" in docs
+    assert "BUDDY_UPLOAD_DIR" in docs
+    assert "--upload-dir" in docs
+    assert "buddy_photos_" in docs
+    assert "tar -tzf" in docs
+    assert "tar -xzf" in docs

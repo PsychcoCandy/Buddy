@@ -128,10 +128,16 @@ wildcard record and certificate) to this WSGI application.
 
 ## Backups and Restore
 
-Buddy provides `scripts/backup_db.py` to create compressed custom-format
-PostgreSQL archives (`--format=custom --no-owner --no-privileges`) without
-putting database credentials on the command line (it reads `DATABASE_URL` from
-the environment or `.env` and passes `PGPASSWORD` via subprocess environment).
+Buddy provides `scripts/backup_db.py` to create matching backups of both:
+
+- The PostgreSQL database as a compressed custom-format archive
+  (`buddy_backup_YYYYMMDDTHHMMSSZ.dump`, using `--format=custom --no-owner --no-privileges`
+  without putting database credentials on the command line — it reads
+  `DATABASE_URL` from the environment or `.env` and passes `PGPASSWORD` via
+  subprocess environment).
+- The uploaded product photo folder (`<BUDDY_UPLOAD_DIR>/products`) as a
+  compressed tar archive (`buddy_photos_YYYYMMDDTHHMMSSZ.tar.gz`, reading
+  `--upload-dir` or `BUDDY_UPLOAD_DIR`, defaulting to `uploads`).
 
 ### Run a manual backup
 
@@ -139,13 +145,14 @@ Ensure PostgreSQL client tools (`pg_dump` and `pg_restore`) are installed and on
 `PATH`, then run:
 
 ```sh
-python scripts/backup_db.py --output-dir /var/backups/buddy --keep-days 14
+python scripts/backup_db.py --output-dir /var/backups/buddy --upload-dir /var/lib/buddy/uploads --keep-days 14
 ```
 
-Backups are written atomically to a `.tmp` file first and renamed to
-`buddy_backup_YYYYMMDDTHHMMSSZ.dump` only after `pg_dump` succeeds. Files older
-than `--keep-days` are pruned only after the new backup succeeds (use
-`--keep-days 0` to retain all backups).
+Backups are written atomically to `.tmp` files first and renamed to
+`buddy_backup_YYYYMMDDTHHMMSSZ.dump` and `buddy_photos_YYYYMMDDTHHMMSSZ.tar.gz`
+only after both `pg_dump` and photo archiving succeed. Expired `.dump` and
+`.tar.gz` backup files older than `--keep-days` are pruned only after the new
+backup succeeds (use `--keep-days 0` to retain all backups).
 
 ### Schedule automated backups
 
@@ -153,31 +160,37 @@ On Linux (`cron`), run a daily backup during low traffic (example: 02:30 every
 day, storing archives outside the web root and retaining 14 days):
 
 ```cron
-30 2 * * * cd /srv/buddy && /srv/buddy/venv/bin/python scripts/backup_db.py --output-dir /var/backups/buddy --keep-days 14 >> /var/log/buddy-backup.log 2>&1
+30 2 * * * cd /srv/buddy && /srv/buddy/venv/bin/python scripts/backup_db.py --output-dir /var/backups/buddy --upload-dir /var/lib/buddy/uploads --keep-days 14 >> /var/log/buddy-backup.log 2>&1
 ```
 
 On Windows (`Task Scheduler`), configure a daily task running:
 
 - **Program/script**: `C:\path\to\Buddy_app\venv\Scripts\python.exe`
-- **Arguments**: `scripts\backup_db.py --output-dir C:\backups\buddy --keep-days 14`
+- **Arguments**: `scripts\backup_db.py --output-dir C:\backups\buddy --upload-dir C:\path\to\Buddy_app\uploads --keep-days 14`
 - **Start in**: `C:\path\to\Buddy_app`
 
-Copy backups to off-site encrypted storage after each run, and test restores
-periodically on a separate database.
+Copy both database and product photo backups to off-site encrypted storage
+after each run, and test restores periodically on a separate database and upload
+directory.
 
 ### Verify and restore a backup
 
-1. Inspect the archive table of contents before restoring:
+Always restore a matching timestamped pair (`buddy_backup_<timestamp>.dump` and
+`buddy_photos_<timestamp>.tar.gz`) so the `products.image` filenames in
+PostgreSQL stay synchronized with the product photo files on disk.
+
+1. Inspect both archives before restoring:
 
    ```sh
    pg_restore --list /var/backups/buddy/buddy_backup_20261230T210000Z.dump
+   tar -tzf /var/backups/buddy/buddy_photos_20261230T210000Z.tar.gz
    ```
 
-2. Stop the running Buddy application processes so no new writes race with the
-   restore.
+2. Stop the running Buddy application processes so no database writes or product
+   photo uploads/deletions race with the restore.
 
-3. Restore into a clean target database (recommended) or overwrite existing
-   Buddy tables with `--clean --if-exists`:
+3. Restore the PostgreSQL database into a clean target database (recommended) or
+   overwrite existing Buddy tables with `--clean --if-exists`:
 
    ```sh
    PGPASSWORD="your-db-password" pg_restore \
@@ -192,5 +205,29 @@ periodically on a separate database.
      /var/backups/buddy/buddy_backup_20261230T210000Z.dump
    ```
 
-4. Check schema/row counts (`shops`, `orders`, `products`), verify migrations are
-   at the expected revision, and start Waitress again.
+4. Restore the product photo folder (`products/` inside `BUDDY_UPLOAD_DIR`):
+
+   Back up or remove any stale `products/` folder first so deleted/replaced photos
+   do not remain orphaned, then extract the matching `.tar.gz` archive into
+   `BUDDY_UPLOAD_DIR` (ensure the Buddy service user owns the restored files):
+
+   On Linux/macOS:
+
+   ```sh
+   mkdir -p /var/lib/buddy/uploads
+   rm -rf /var/lib/buddy/uploads/products
+   tar -xzf /var/backups/buddy/buddy_photos_20261230T210000Z.tar.gz -C /var/lib/buddy/uploads
+   ```
+
+   On Windows (PowerShell):
+
+   ```powershell
+   New-Item -ItemType Directory -Force -Path C:\path\to\Buddy_app\uploads | Out-Null
+   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:\path\to\Buddy_app\uploads\products
+   tar -xzf C:\backups\buddy\buddy_photos_20261230T210000Z.tar.gz -C C:\path\to\Buddy_app\uploads
+   ```
+
+5. Check schema/row counts (`shops`, `orders`, `products`), verify migrations are
+   at the expected revision, confirm product photos under
+   `<BUDDY_UPLOAD_DIR>/products` match `products.image` and render on `/menu`,
+   and start Waitress again.

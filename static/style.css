@@ -516,6 +516,16 @@ div {
     color: #555;
 }
 
+.sound-status.is-blocked {
+    color: #7a4f01;
+    background: #fff8e5;
+    border: 1px solid #f0ad4e;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
 .current-order-card.is-new-order {
     border-color: #2e7d32;
     border-width: 2px;

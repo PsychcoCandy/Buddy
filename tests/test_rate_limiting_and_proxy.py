@@ -134,15 +134,15 @@ def test_login_rate_limits_5_per_minute_per_ip_and_per_email(
     assert allowed_again.status_code == 302
 
 
-def test_order_rate_limits_5_per_10_minutes_per_ip_and_per_phone(
+def test_order_rate_limits_20_per_10_minutes_per_ip_and_5_per_phone(
     app, client, set_cart, shop_ids, public_csrf_token, monkeypatch
 ):
     now = [2000.0]
     monkeypatch.setattr(web_app.rate_limiter, "_clock", lambda: now[0])
     shop_id, product_id = shop_ids
 
-    # 5 orders from one IP with distinct phone numbers succeed; 6th returns 429.
-    for idx in range(5):
+    # 20 orders from one IP with distinct phone numbers succeed; 21st returns 429.
+    for idx in range(20):
         set_cart(shop_id, product_id)
         key = prepare_checkout_key(client)
         res = client.post(
@@ -150,7 +150,7 @@ def test_order_rate_limits_5_per_10_minutes_per_ip_and_per_phone(
             environ_base={"REMOTE_ADDR": "198.51.100.1"},
             data={
                 "name": "Buyer",
-                "phone": f"987654320{idx}",
+                "phone": f"98765432{idx:02d}",
                 "fulfillment_type": "pickup",
                 "checkout_key": key,
                 "csrf_token": public_csrf_token,
@@ -174,15 +174,16 @@ def test_order_rate_limits_5_per_10_minutes_per_ip_and_per_phone(
     assert blocked_ip.status_code == 429
     assert b"Too Many Requests" in blocked_ip.data
     assert b"Dashboard" not in blocked_ip.data
+    assert "Retry-After" in blocked_ip.headers
 
-    # Different IPs using the same normalized phone number hit the per-phone cap.
+    # Different IPs using the same normalized phone number hit the per-phone cap at 5.
     for idx in range(5):
         set_cart(shop_id, product_id)
         key = prepare_checkout_key(client)
         phone_variant = "9998887776" if idx % 2 == 0 else "99988 87776"
         res = client.post(
             "/shop/alpha/place-order",
-            environ_base={"REMOTE_ADDR": f"198.51.100.{20 + idx}"},
+            environ_base={"REMOTE_ADDR": f"198.51.100.{30 + idx}"},
             data={
                 "name": "Buyer",
                 "phone": phone_variant,
@@ -197,7 +198,7 @@ def test_order_rate_limits_5_per_10_minutes_per_ip_and_per_phone(
     key = prepare_checkout_key(client)
     blocked_phone = client.post(
         "/shop/alpha/place-order",
-        environ_base={"REMOTE_ADDR": "198.51.100.99"},
+        environ_base={"REMOTE_ADDR": "198.51.100.88"},
         data={
             "name": "Buyer",
             "phone": "9998887776",
@@ -207,12 +208,44 @@ def test_order_rate_limits_5_per_10_minutes_per_ip_and_per_phone(
         },
     )
     assert blocked_phone.status_code == 429
-    with app.app_context():
-        assert Order.query.count() == 10
 
-    # After 10 minutes, orders succeed again.
+    # A blocked phone attempt does not block a different phone from that same IP.
+    allowed_other_phone = client.post(
+        "/shop/alpha/place-order",
+        environ_base={"REMOTE_ADDR": "198.51.100.88"},
+        data={
+            "name": "Buyer",
+            "phone": "9111222333",
+            "fulfillment_type": "pickup",
+            "checkout_key": key,
+            "csrf_token": public_csrf_token,
+        },
+    )
+    assert allowed_other_phone.status_code == 200
+
+    with app.app_context():
+        assert Order.query.count() == 26
+
+    # After 10 minutes, both the previously capped IP and capped phone succeed again.
     now[0] += 601.0
-    allowed_again = client.post(
+    set_cart(shop_id, product_id)
+    key = prepare_checkout_key(client)
+    allowed_ip_again = client.post(
+        "/shop/alpha/place-order",
+        environ_base={"REMOTE_ADDR": "198.51.100.1"},
+        data={
+            "name": "Buyer",
+            "phone": "9876543299",
+            "fulfillment_type": "pickup",
+            "checkout_key": key,
+            "csrf_token": public_csrf_token,
+        },
+    )
+    assert allowed_ip_again.status_code == 200
+
+    set_cart(shop_id, product_id)
+    key = prepare_checkout_key(client)
+    allowed_phone_again = client.post(
         "/shop/alpha/place-order",
         environ_base={"REMOTE_ADDR": "198.51.100.99"},
         data={
@@ -223,4 +256,4 @@ def test_order_rate_limits_5_per_10_minutes_per_ip_and_per_phone(
             "csrf_token": public_csrf_token,
         },
     )
-    assert allowed_again.status_code == 200
+    assert allowed_phone_again.status_code == 200

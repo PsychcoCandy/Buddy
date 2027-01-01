@@ -91,7 +91,7 @@ pytest -v
   waitress-serve --host=0.0.0.0 --port=8000 wsgi:app
   ```
 
-- **Database backups**: Use `scripts/backup_db.py` (`pg_dump --format=custom`) and follow the scheduling and `pg_restore` instructions in [DEPLOYMENT.md](DEPLOYMENT.md).
+- **Database and product photo backups**: Use `scripts/backup_db.py` (`pg_dump --format=custom` plus compressed `products/` photo archive from `BUDDY_UPLOAD_DIR`) and follow the scheduling and restore instructions in [DEPLOYMENT.md](DEPLOYMENT.md).
 - **Stale cart cleanup**: Remove carts inactive for more than 30 days and their checkout records (never deletes orders):
 
   ```sh

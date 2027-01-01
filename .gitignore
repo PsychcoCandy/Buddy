@@ -26,3 +26,5 @@ backups/
 uploads/
 *.dump
 *.dump.tmp
+buddy_photos_*.tar.gz
+*.tar.gz.tmp
