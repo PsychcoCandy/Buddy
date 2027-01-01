@@ -103,7 +103,7 @@ def test_alembic_baseline_matches_models_and_stamp_preserves_existing_data(tmp_p
             with existing_engine.connect() as conn:
                 version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
                 shop_name = conn.execute(text("SELECT name FROM shops")).scalar_one()
-            assert version == "0002_order_tracking_token"
+            assert version == "0003_order_source"
             assert shop_name == "Legacy Shop"
         finally:
             existing_engine.dispose()

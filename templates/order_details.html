@@ -8,8 +8,21 @@
 
     <h2>Order Details</h2>
 
+    {% with messages = get_flashed_messages() %}
+        {% if messages %}
+            <div class="flash-message">
+                {% for message in messages %}
+                    <p>{{ message }}</p>
+                {% endfor %}
+            </div>
+        {% endif %}
+    {% endwith %}
+
     <p>
         Order ID: {{ order.order_number }}
+        {% if order.source == 'phone' %}
+            <span class="order-source-badge">Phone</span>
+        {% endif %}
     </p>
 
     <p>

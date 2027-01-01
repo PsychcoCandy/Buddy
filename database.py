@@ -8,7 +8,7 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import CheckConstraint, Index, UniqueConstraint, event, func, select, text
 from sqlalchemy.orm import Session, selectinload
 
-from buddy.statuses import COUNTABLE_SALES_STATUSES, TERMINAL_ORDER_STATUSES
+from buddy.statuses import COUNTABLE_SALES_STATUSES, ORDER_SOURCES, TERMINAL_ORDER_STATUSES
 
 db = SQLAlchemy()
 ORDERS_PER_PAGE = 25
@@ -128,6 +128,10 @@ class Order(db.Model):
             "fulfillment_type IS NULL OR fulfillment_type IN ('delivery', 'pickup')",
             name="ck_orders_fulfillment_type"
         ),
+        CheckConstraint(
+            "source IN ('online', 'phone')",
+            name="ck_orders_source"
+        ),
         Index("ix_orders_shop_created_at", "shop_id", "created_at"),
         Index("ix_orders_shop_status_created_at", "shop_id", "status", "created_at"),
         Index("ix_orders_customer_id", "customer_id"),
@@ -151,6 +155,12 @@ class Order(db.Model):
     fulfillment_type = db.Column(db.String(20), nullable=True)
     delivery_address = db.Column(db.String(500), nullable=True)
     status = db.Column(db.String(50), nullable=False)
+    source = db.Column(
+        db.String(20),
+        nullable=False,
+        default="online",
+        server_default="online",
+    )
     cancellation_reason = db.Column(db.String(500), nullable=True)
     cancelled_at = db.Column(db.DateTime, nullable=True)
     total = db.Column(db.Numeric(10, 2), nullable=False)
@@ -665,6 +675,8 @@ def _populate_order_snapshot_defaults(session, _flush_context, _instances):
         if isinstance(obj, Order):
             if not obj.tracking_token:
                 obj.tracking_token = secrets.token_urlsafe(32)
+            if not obj.source:
+                obj.source = "online"
             if not obj.customer_name:
                 customer = obj.customer
                 if customer is None and obj.customer_id is not None:

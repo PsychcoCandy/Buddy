@@ -37,6 +37,7 @@ from buddy.media import is_valid_server_photo_filename
 from buddy.statuses import (
     ORDER_STATUSES,
     format_fulfillment_type,
+    format_order_source,
     format_order_status,
     get_allowed_status_transitions,
     get_status_action_label,
@@ -786,6 +787,7 @@ def register_shared_hooks(app):
             "allowed_next_statuses": get_allowed_status_transitions,
             "status_action_label": get_status_action_label,
             "format_order_status": format_order_status,
+            "format_order_source": format_order_source,
             "format_fulfillment_type": format_fulfillment_type,
             "product_photo_url": product_photo_url,
         }

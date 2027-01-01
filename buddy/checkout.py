@@ -47,7 +47,7 @@ from buddy.shared import (
     resolve_dep,
     validate_customer_name,
 )
-from buddy.statuses import FULFILLMENT_TYPES
+from buddy.statuses import FULFILLMENT_TYPES, ORDER_SOURCES
 
 
 ORDER_IP_RATE_LIMIT = 20
@@ -127,43 +127,159 @@ def is_checkout_context_integrity_error(error):
     return "uq_checkout_contexts_cart_revision" in str(original_error).lower()
 
 
-def get_shop_checkout_items(shop, cart=None):
-    cart = cart or get_authorized_cart_for_shop(shop["shop_id"])
-    if cart is None:
-        return None, "Your cart is empty."
-    cart_items = []
-    stored_items = get_cart_items(cart)
-    if not stored_items:
-        return None, "Your cart is empty."
-    for item in stored_items:
-        product_id = item.product_id
-        quantity = item.quantity_grams
+def price_shop_product_items(
+    shop_id,
+    item_quantities,
+    *,
+    invalid_error="Invalid shop cart.",
+    unavailable_error="A product in your cart is unavailable.",
+):
+    """Validate shop-owned active products/quantities and calculate Decimal totals."""
+    priced_items = []
+    for product_id, quantity in item_quantities:
         if (
             not isinstance(product_id, int)
+            or isinstance(product_id, bool)
             or not isinstance(quantity, int)
             or isinstance(quantity, bool)
             or quantity <= 0
             or quantity > MAX_CART_QUANTITY_GRAMS
         ):
-            return None, "Invalid shop cart."
-        product = get_product_by_id_and_shop(product_id, shop["shop_id"])
+            return None, invalid_error
 
+        product = get_product_by_id_and_shop(product_id, shop_id)
         if product is None:
-            return None, "A product in your cart is unavailable."
+            return None, unavailable_error
 
-        unit_price = Decimal(product.price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        unit_price = Decimal(product.price).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         line_total = (
             unit_price * Decimal(quantity) / Decimal("1000")
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-        cart_items.append({
+        priced_items.append({
             "product": product,
             "quantity": quantity,
             "unit_price": unit_price,
             "line_total": line_total,
         })
 
-    return cart_items, None
+    return priced_items, None
+
+
+def validate_order_customer_and_fulfillment(form):
+    """Validate customer name, phone, fulfillment type, and delivery address."""
+    if "name" not in form or "phone" not in form:
+        return None, "Invalid customer details."
+
+    name = validate_customer_name(form["name"])
+    if name is None:
+        return None, "Invalid name."
+
+    phone = normalize_customer_phone(form["phone"])
+    if phone is None:
+        return None, "Invalid phone number."
+
+    fulfillment_type = form.get("fulfillment_type", "").strip().lower()
+    if fulfillment_type not in FULFILLMENT_TYPES:
+        return None, "Please choose delivery or pickup."
+
+    delivery_address = None
+    if fulfillment_type == "delivery":
+        delivery_address = form.get("delivery_address", "").strip()
+        if not delivery_address:
+            return None, "Delivery address is required."
+        if len(delivery_address) > MAX_DELIVERY_ADDRESS_LENGTH:
+            return None, "Delivery address must be at most 500 characters."
+
+    return {
+        "name": name,
+        "phone": phone,
+        "fulfillment_type": fulfillment_type,
+        "delivery_address": delivery_address,
+    }, None
+
+
+def execute_shop_order_transaction(shop_id, work_fn):
+    """Run an order-creating transaction serialized by the shop's advisory lock."""
+    lock_fn = resolve_dep("acquire_shop_checkout_lock", acquire_shop_checkout_lock)
+    db.session.rollback()
+    with db.session.begin():
+        lock_fn(shop_id)
+        return work_fn()
+
+
+def create_persisted_shop_order(
+    shop_id,
+    *,
+    checkout_key,
+    customer_details,
+    priced_items,
+    status="New",
+    source="online",
+    now=None,
+):
+    """Create customer snapshot, per-shop order number, Order, and OrderItems."""
+    if source not in ORDER_SOURCES:
+        raise ValueError(f"Unsupported order source: {source!r}")
+
+    timestamp = now or resolve_dep("utc_now", utc_now)()
+    next_order_number_fn = resolve_dep("get_next_order_number", get_next_order_number)
+    customer = get_or_create_customer(
+        shop_id,
+        customer_details["name"],
+        customer_details["phone"],
+        timestamp,
+    )
+
+    order = DbOrder(
+        order_number=next_order_number_fn(shop_id),
+        checkout_key=checkout_key,
+        tracking_token=secrets.token_urlsafe(32),
+        shop_id=shop_id,
+        customer_id=customer.id,
+        customer_name=customer_details["name"],
+        fulfillment_type=customer_details["fulfillment_type"],
+        delivery_address=customer_details["delivery_address"],
+        status=status,
+        source=source,
+        total=Decimal("0.00"),
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+    db.session.add(order)
+    db.session.flush()
+
+    total = Decimal("0.00")
+    for item in priced_items:
+        db.session.add(
+            DbOrderItem(
+                order=order,
+                product=item["product"],
+                product_name=item["product"].name,
+                quantity_grams=item["quantity"],
+                unit_price=item["unit_price"],
+                line_total=item["line_total"],
+            )
+        )
+        total += item["line_total"]
+
+    order.total = total
+    return order
+
+
+def get_shop_checkout_items(shop, cart=None):
+    cart = cart or get_authorized_cart_for_shop(shop["shop_id"])
+    if cart is None:
+        return None, "Your cart is empty."
+    stored_items = get_cart_items(cart)
+    if not stored_items:
+        return None, "Your cart is empty."
+    return price_shop_product_items(
+        shop["shop_id"],
+        [(item.product_id, item.quantity_grams) for item in stored_items],
+    )
 
 
 def render_shop_checkout(shop, use_host_routing):
@@ -321,186 +437,145 @@ def create_shop_order(shop, use_host_routing):
     order = None
     price_changed_payload = None
     form_error_payload = None
-    next_order_number_fn = resolve_dep("get_next_order_number", get_next_order_number)
-    try:
-        db.session.rollback()
+    early_response = None
 
-        with db.session.begin():
-            acquire_shop_checkout_lock(shop["shop_id"])
+    def _run_online_checkout():
+        nonlocal order, price_changed_payload, form_error_payload, early_response
 
-            active_shop = Shop.query.filter_by(
-                id=shop["shop_id"], active=True
-            ).first()
-            if active_shop is None:
-                return render_shop_not_found()
+        active_shop = Shop.query.filter_by(
+            id=shop["shop_id"], active=True
+        ).first()
+        if active_shop is None:
+            early_response = render_shop_not_found()
+            return
 
-            cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
-            if cart is None:
-                return render_shop_cart_unavailable(shop, use_host_routing)
-            context = CheckoutContext.query.filter_by(
-                checkout_key=checkout_key,
-                shop_id=shop["shop_id"],
-                cart_id=cart.cart_id,
-            ).with_for_update().first()
-            if context is None:
-                return render_error_page(
-                    400,
-                    "Invalid Checkout",
-                    "Invalid checkout. Please return to your cart and try again.",
+        cart = get_authorized_cart_for_shop(shop["shop_id"], lock=True)
+        if cart is None:
+            early_response = render_shop_cart_unavailable(shop, use_host_routing)
+            return
+        context = CheckoutContext.query.filter_by(
+            checkout_key=checkout_key,
+            shop_id=shop["shop_id"],
+            cart_id=cart.cart_id,
+        ).with_for_update().first()
+        if context is None:
+            early_response = render_error_page(
+                400,
+                "Invalid Checkout",
+                "Invalid checkout. Please return to your cart and try again.",
+                action_url=urls["cart"],
+                action_label="Return to Cart",
+                shop=shop,
+                customer_urls=urls,
+            )
+            return
+        if context.status == CHECKOUT_STATUS_COMPLETED:
+            order = context.order or get_order_by_checkout_key(
+                shop["shop_id"], checkout_key
+            )
+            if order is None:
+                early_response = render_error_page(
+                    500,
+                    "Order Error",
+                    "Could not place order.",
                     action_url=urls["cart"],
                     action_label="Return to Cart",
                     shop=shop,
                     customer_urls=urls,
                 )
-            if context.status == CHECKOUT_STATUS_COMPLETED:
-                order = context.order or get_order_by_checkout_key(
-                    shop["shop_id"], checkout_key
-                )
-                if order is None:
-                    return render_error_page(
-                        500,
-                        "Order Error",
-                        "Could not place order.",
-                        action_url=urls["cart"],
-                        action_label="Return to Cart",
-                        shop=shop,
-                        customer_urls=urls,
-                    )
-            elif context.status != CHECKOUT_STATUS_ACTIVE:
-                return render_shop_cart_changed(shop, use_host_routing)
-            elif cart.revision != context.cart_revision or (
-                cart_fingerprint(get_cart_items(cart)) != context.cart_fingerprint
-            ):
-                return render_shop_cart_changed(shop, use_host_routing)
-            else:
-                cart_items, error = get_shop_checkout_items(shop, cart)
-                if error:
-                    return render_error_page(
-                        400,
-                        "Checkout Unavailable",
-                        error,
-                        action_url=urls["cart"],
-                        action_label="Return to Cart",
-                        shop=shop,
-                        customer_urls=urls,
-                    )
+            return
+        if context.status != CHECKOUT_STATUS_ACTIVE:
+            early_response = render_shop_cart_changed(shop, use_host_routing)
+            return
+        if cart.revision != context.cart_revision or (
+            cart_fingerprint(get_cart_items(cart)) != context.cart_fingerprint
+        ):
+            early_response = render_shop_cart_changed(shop, use_host_routing)
+            return
 
-                current_snapshot = build_checkout_price_snapshot(cart_items)
-                current_price_fp = checkout_price_fingerprint(current_snapshot)
-                submitted_price_fp = request.form.get("quoted_price_fingerprint", "")
-                context_price_changed = (
-                    context.price_fingerprint is not None
-                    and context.price_fingerprint != current_price_fp
-                )
-                submitted_price_changed = (
-                    bool(submitted_price_fp)
-                    and submitted_price_fp != current_price_fp
-                )
-                if context_price_changed or submitted_price_changed:
-                    old_snapshot = parse_quoted_prices(context.quoted_prices)
-                    context.price_fingerprint = current_price_fp
-                    context.quoted_prices = json.dumps(
-                        current_snapshot, sort_keys=True
-                    )
-                    price_changed_payload = {
-                        "cart_items": cart_items,
-                        "total": sum(
-                            (item["line_total"] for item in cart_items),
-                            Decimal("0.00"),
-                        ),
-                        "checkout_key": context.checkout_key,
-                        "price_fingerprint": current_price_fp,
-                        "price_changes": describe_price_changes(
-                            old_snapshot, cart_items
-                        ),
-                    }
-                else:
-                    validation_error = None
-                    name = None
-                    phone = None
-                    fulfillment_type = None
-                    delivery_address = None
+        cart_items, error = get_shop_checkout_items(shop, cart)
+        if error:
+            early_response = render_error_page(
+                400,
+                "Checkout Unavailable",
+                error,
+                action_url=urls["cart"],
+                action_label="Return to Cart",
+                shop=shop,
+                customer_urls=urls,
+            )
+            return
 
-                    if "name" not in request.form or "phone" not in request.form:
-                        validation_error = "Invalid customer details."
-                    else:
-                        name = validate_customer_name(request.form["name"])
-                        if name is None:
-                            validation_error = "Invalid name."
-                        else:
-                            phone = normalize_customer_phone(request.form["phone"])
-                            if phone is None:
-                                validation_error = "Invalid phone number."
+        current_snapshot = build_checkout_price_snapshot(cart_items)
+        current_price_fp = checkout_price_fingerprint(current_snapshot)
+        submitted_price_fp = request.form.get("quoted_price_fingerprint", "")
+        context_price_changed = (
+            context.price_fingerprint is not None
+            and context.price_fingerprint != current_price_fp
+        )
+        submitted_price_changed = (
+            bool(submitted_price_fp)
+            and submitted_price_fp != current_price_fp
+        )
+        if context_price_changed or submitted_price_changed:
+            old_snapshot = parse_quoted_prices(context.quoted_prices)
+            context.price_fingerprint = current_price_fp
+            context.quoted_prices = json.dumps(
+                current_snapshot, sort_keys=True
+            )
+            price_changed_payload = {
+                "cart_items": cart_items,
+                "total": sum(
+                    (item["line_total"] for item in cart_items),
+                    Decimal("0.00"),
+                ),
+                "checkout_key": context.checkout_key,
+                "price_fingerprint": current_price_fp,
+                "price_changes": describe_price_changes(
+                    old_snapshot, cart_items
+                ),
+            }
+            return
 
-                    if validation_error is None:
-                        fulfillment_type = request.form.get("fulfillment_type", "").strip().lower()
-                        if fulfillment_type not in FULFILLMENT_TYPES:
-                            validation_error = "Please choose delivery or pickup."
-                        elif fulfillment_type == "delivery":
-                            delivery_address = request.form.get("delivery_address", "").strip()
-                            if not delivery_address:
-                                validation_error = "Delivery address is required."
-                            elif len(delivery_address) > MAX_DELIVERY_ADDRESS_LENGTH:
-                                validation_error = "Delivery address must be at most 500 characters."
+        customer_details, validation_error = validate_order_customer_and_fulfillment(
+            request.form
+        )
+        if validation_error is not None:
+            form_error_payload = {
+                "cart_items": cart_items,
+                "total": sum(
+                    (item["line_total"] for item in cart_items),
+                    Decimal("0.00"),
+                ),
+                "checkout_key": context.checkout_key,
+                "price_fingerprint": current_price_fp,
+                "form_error": validation_error,
+            }
+            return
 
-                    if validation_error is not None:
-                        form_error_payload = {
-                            "cart_items": cart_items,
-                            "total": sum(
-                                (item["line_total"] for item in cart_items),
-                                Decimal("0.00"),
-                            ),
-                            "checkout_key": context.checkout_key,
-                            "price_fingerprint": current_price_fp,
-                            "form_error": validation_error,
-                        }
-                    else:
-                        now = resolve_dep("utc_now", utc_now)()
-                        customer = get_or_create_customer(
-                            shop["shop_id"], name, phone, now
-                        )
+        order = create_persisted_shop_order(
+            shop["shop_id"],
+            checkout_key=checkout_key,
+            customer_details=customer_details,
+            priced_items=cart_items,
+            status="New",
+            source="online",
+        )
+        context.status = CHECKOUT_STATUS_COMPLETED
+        context.order = order
+        context.completed_at = order.created_at
+        for item in get_cart_items(cart):
+            db.session.delete(item)
+        cart.revision += 1
+        cart.updated_at = order.created_at
+        invalidate_active_checkout_contexts(
+            cart.cart_id, cart.revision, order.created_at
+        )
 
-                        order = DbOrder(
-                            order_number=next_order_number_fn(shop["shop_id"]),
-                            checkout_key=checkout_key,
-                            tracking_token=secrets.token_urlsafe(32),
-                            shop_id=shop["shop_id"],
-                            customer_id=customer.id,
-                            customer_name=name,
-                            fulfillment_type=fulfillment_type,
-                            delivery_address=delivery_address,
-                            status="New",
-                            total=Decimal("0.00"),
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        db.session.add(order)
-                        db.session.flush()
-
-                        total = Decimal("0.00")
-
-                        for item in cart_items:
-                            db.session.add(
-                                DbOrderItem(
-                                    order=order,
-                                    product=item["product"],
-                                    product_name=item["product"].name,
-                                    quantity_grams=item["quantity"],
-                                    unit_price=item["unit_price"],
-                                    line_total=item["line_total"],
-                                )
-                            )
-                            total += item["line_total"]
-
-                        order.total = total
-                        context.status = CHECKOUT_STATUS_COMPLETED
-                        context.order = order
-                        context.completed_at = now
-                        for item in get_cart_items(cart):
-                            db.session.delete(item)
-                        cart.revision += 1
-                        cart.updated_at = now
-                        invalidate_active_checkout_contexts(cart.cart_id, cart.revision, now)
+    try:
+        execute_shop_order_transaction(shop["shop_id"], _run_online_checkout)
+        if early_response is not None:
+            return early_response
 
     except IntegrityError as error:
         db.session.rollback()

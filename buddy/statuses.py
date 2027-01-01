@@ -32,6 +32,8 @@ ALLOWED_STATUS_TRANSITIONS = {
 
 FULFILLMENT_TYPES = {"delivery", "pickup"}
 
+ORDER_SOURCES = ("online", "phone")
+
 
 def get_allowed_status_transitions(order):
     """Return allowed next order statuses respecting pickup vs delivery flow."""
@@ -66,3 +68,8 @@ def format_fulfillment_type(order):
     if order.fulfillment_type == "pickup":
         return "Pickup"
     return "Not specified"
+
+
+def format_order_source(order):
+    """Return 'Phone' for phone-placed orders, or None for online/legacy orders."""
+    return "Phone" if getattr(order, "source", "online") == "phone" else None

@@ -48,6 +48,9 @@
                     <div class="order-header">
                         <strong>#{{ order.order_number }}</strong>
                         <span>
+                            {% if order.source == 'phone' %}
+                                <span class="order-source-badge">Phone</span>
+                            {% endif %}
                             {% if order.status == 'New' %}
                                 <span class="new-order-badge">NEW</span>
                             {% endif %}
@@ -478,23 +481,28 @@
 
     const syncHeader = (header, order) => {
         const expectedNumText = `#${order.order_number}`;
+        const isPhoneOrder = order.source === 'phone';
         const needsNewBadge = order.status === 'New';
-        const expectedStatusText = needsNewBadge
-            ? `NEW ${order.status_label}`
-            : order.status_label;
+        const statusParts = [];
+        if (isPhoneOrder) statusParts.push('Phone');
+        if (needsNewBadge) statusParts.push('NEW');
+        statusParts.push(order.status_label);
+        const expectedStatusText = statusParts.join(' ');
         const currentNum = header.children[0];
         const currentStatus = header.children[1];
-        const hasBadge = Boolean(
-            currentStatus &&
-            Array.from(currentStatus.children).some(
-                el => el.classList && el.classList.contains('new-order-badge')
-            )
+        const statusChildren = currentStatus ? Array.from(currentStatus.children) : [];
+        const hasPhoneBadge = statusChildren.some(
+            el => el.classList && el.classList.contains('order-source-badge')
+        );
+        const hasNewBadge = statusChildren.some(
+            el => el.classList && el.classList.contains('new-order-badge')
         );
         if (
             currentNum &&
             currentStatus &&
             normalizeText(currentNum.textContent) === expectedNumText &&
-            hasBadge === needsNewBadge &&
+            hasPhoneBadge === isPhoneOrder &&
+            hasNewBadge === needsNewBadge &&
             normalizeText(currentStatus.textContent) === normalizeText(expectedStatusText)
         ) {
             return;
@@ -503,6 +511,13 @@
         const numStrong = document.createElement('strong');
         numStrong.textContent = expectedNumText;
         const statusSpan = document.createElement('span');
+        if (isPhoneOrder) {
+            const sourceBadge = document.createElement('span');
+            sourceBadge.className = 'order-source-badge';
+            sourceBadge.textContent = 'Phone';
+            statusSpan.appendChild(sourceBadge);
+            statusSpan.appendChild(document.createTextNode(' '));
+        }
         if (needsNewBadge) {
             const badge = document.createElement('span');
             badge.className = 'new-order-badge';

@@ -7,6 +7,7 @@ FORBIDDEN_STAFF_FRAGMENTS = (
     b"/dashboard",
     b"/orders",
     b"/current-orders",
+    b"/phone-order",
     b"/search-order",
     b"/products",
     b"/login",
@@ -14,6 +15,7 @@ FORBIDDEN_STAFF_FRAGMENTS = (
     b"Dashboard",
     b">Orders<",
     b"Current Orders",
+    b"New Phone Order",
     b"Search Orders",
 )
 

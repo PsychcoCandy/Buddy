@@ -6,271 +6,297 @@
 {% block content %}
 
     {% with messages = get_flashed_messages() %}
-
         {% if messages %}
-
-            {% for message in messages %}
-
-                <p>
-                    {{ message }}
-                </p>
-
-            {% endfor %}
-
+            <div class="flash-message" role="status" aria-live="polite">
+                {% for message in messages %}
+                    <p>{{ message }}</p>
+                {% endfor %}
+            </div>
         {% endif %}
-
     {% endwith %}
 
-    <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
+    <header class="page-header">
+        <div>
+            <div class="page-eyebrow">Shop Dashboard</div>
+            <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
+            <p class="page-subtitle">Today's summary, best sellers, and order status updates.</p>
+        </div>
+        <div class="page-header-actions">
+            <a href="/phone-order" class="btn btn-secondary">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                <span>New Phone Order</span>
+            </a>
+            <a href="/current-orders" class="btn btn-primary">
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>
+                <span>Current Orders</span>
+            </a>
+        </div>
+    </header>
 
-    <h2>Shop Dashboard</h2>
-
-    <hr>
-
-    <h3>Today's Summary</h3>
+<section class="dash-section" aria-labelledby="summary-heading">
+    <div class="section-heading">
+        <h2 id="summary-heading">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+            Today's Summary
+        </h2>
+    </div>
 
     <div class="summary-grid">
 
         <div class="summary-card">
+            <div class="summary-card-head">
+                <span class="summary-icon" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+                </span>
+            </div>
             <h4>Orders</h4>
             <p>{{ order_count }}</p>
         </div>
 
         <div class="summary-card">
+            <div class="summary-card-head">
+                <span class="summary-icon summary-icon-neutral" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>
+                </span>
+            </div>
             <h4>Quantity Sold</h4>
-
-            <p>Chicken: {{ chicken_quantity }}</p>
-            <p>Mutton: {{ mutton_quantity }}</p>
+            <p class="summary-split">Chicken: {{ chicken_quantity }}</p>
+            <p class="summary-split">Mutton: {{ mutton_quantity }}</p>
         </div>
 
         <div class="summary-card">
+            <div class="summary-card-head">
+                <span class="summary-icon" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h12"/><path d="M6 8h12"/><path d="m6 13 8.5 8"/><path d="M6 13h3"/><path d="M9 13c6.667 0 6.667-10 0-10"/></svg>
+                </span>
+            </div>
             <h4>Total Sales</h4>
             <p>₹{{ total_sales | money }}</p>
         </div>
 
         <div class="summary-card">
+            <div class="summary-card-head">
+                <span class="summary-icon summary-icon-neutral" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+                </span>
+            </div>
             <h4>Average Order</h4>
             <p>₹{{ average_order_value | money }}</p>
         </div>
 
     </div>
+</section>
 
-    <hr>
-
-    <h3>Today's Best Sellers</h3>
+<section class="dash-section" aria-labelledby="sellers-heading">
+    <div class="section-heading">
+        <h2 id="sellers-heading">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
+            Today's Best Sellers
+        </h2>
+    </div>
 
     {% if product_sales %}
-
         <div class="best-sellers">
-
             {% for product, quantity in product_sales %}
-
                 <div class="seller-card {% if loop.index > 3 %}extra-seller{% endif %}">
-
-                    <span class="seller-rank">
+                    <span class="seller-rank{% if loop.index <= 3 %} seller-rank-top{% endif %}">
                         #{{ loop.index }}
                     </span>
-
-                    <div>
+                    <div class="seller-info">
                         <strong>{{ product }}</strong>
                         <p>{{ quantity }} g sold</p>
                     </div>
-
                 </div>
-
             {% endfor %}
-
         </div>
 
         {% if product_sales|length > 3 %}
-
-            <button type="button" id="toggle-sellers" onclick="toggleSellers()">
-                Show More
-            </button>
-
+            <div class="sellers-toggle-wrap">
+                <button type="button" id="toggle-sellers" class="btn btn-secondary" onclick="toggleSellers()">
+                    Show More
+                </button>
+            </div>
         {% endif %}
-
     {% else %}
-
-        <p>No sales today.</p>
-
+        <div class="empty-state-card">
+            <p>No sales today.</p>
+        </div>
     {% endif %}
+</section>
 
-    <hr>
+<section class="dash-section" aria-labelledby="orders-heading">
+    <div class="section-heading">
+        <h2 id="orders-heading">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M14 8H8"/><path d="M16 12H8"/><path d="M13 16H8"/></svg>
+            Today's Orders
+        </h2>
+        <span class="section-count">{{ total_orders }} {{ 'order' if total_orders == 1 else 'orders' }}</span>
+    </div>
 
-<div class="status-filters">
-
-    <a
-        href="/dashboard"
-        class="{% if not status_filter %}active{% endif %}"
-    >
-        All
-    </a>
-
-    {% for status in order_statuses %}
+    <div class="status-filters" aria-label="Filter orders by status">
         <a
-            href="/dashboard?status={{ status | urlencode }}"
-            class="{% if status_filter == status %}active{% endif %}"
+            href="/dashboard"
+            class="{% if not status_filter %}active{% endif %}"
         >
-            {{ status }}
+            All
         </a>
-    {% endfor %}
 
-</div>
-
-    <h3>Today's Orders</h3>
+        {% for status in order_statuses %}
+            <a
+                href="/dashboard?status={{ status | urlencode }}"
+                class="{% if status_filter == status %}active{% endif %}"
+            >
+                {{ status }}
+            </a>
+        {% endfor %}
+    </div>
 
     {% if today_orders %}
+        <div class="orders-list">
+            {% for order in today_orders %}
+                {% set status_slug = (order.status or 'New') | lower | replace(' ', '-') %}
+                <div class="order-card">
+                    <div class="order-card-head">
+                        <div class="order-card-title">
+                            <h4>Order #{{ order.order_number }}</h4>
+                            {% if order.source == 'phone' %}
+                                <span class="order-source-badge">Phone</span>
+                            {% endif %}
+                            <span class="order-card-time">{{ order.created_at | local_datetime }}</span>
+                        </div>
+                        <div class="order-card-badges">
+                            <span class="status-badge status-badge-{{ status_slug }}">
+                                <span class="status-dot" aria-hidden="true"></span>
+                                {{ format_order_status(order) }}
+                            </span>
+                        </div>
+                    </div>
 
-        {% for order in today_orders %}
+                    <div class="order-card-body">
+                        <div class="order-meta-col">
+                            <p class="order-meta-row">
+                                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                                <span>Customer: <strong>{{ order.customer_name }}</strong></span>
+                            </p>
+                            <p class="order-meta-row">
+                                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                                <span>Phone: {{ order.customer.phone }}</span>
+                            </p>
+                            <p class="order-meta-row">
+                                <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>
+                                <span>Order Type: <strong>{{ format_fulfillment_type(order) }}</strong></span>
+                            </p>
 
-            <div class="order-card">
+                            {% if order.delivery_address %}
+                                <p class="order-meta-row order-address">
+                                    <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                                    <span>Delivery Address: {{ order.delivery_address }}</span>
+                                </p>
+                            {% endif %}
 
-                <h4>Order #{{ order.order_number }}</h4>
-
-                <p>Placed: {{ order.created_at | local_datetime }}</p>
-
-                <p>
-                    Status:
-                    <strong>{{ format_order_status(order) }}</strong>
-                </p>
-
-                <p>
-                    Order Type: {{ format_fulfillment_type(order) }}
-                </p>
-
-                {% if order.delivery_address %}
-                    <p class="order-address">
-                        Delivery Address: {{ order.delivery_address }}
-                    </p>
-                {% endif %}
-
-                {% if order.status == "Cancelled" and order.cancellation_reason %}
-                    <p class="order-address">
-                        Cancellation Reason: {{ order.cancellation_reason }}
-                    </p>
-                {% endif %}
-                {% if order.status == "Cancelled" and order.cancelled_at %}
-                    <p>
-                        Cancelled At: {{ order.cancelled_at | local_datetime }}
-                    </p>
-                {% endif %}
-
-                {% set next_statuses = allowed_next_statuses(order) %}
-
-                {% if next_statuses %}
-
-                    <form method="POST" action="/update-status" class="dashboard-status-form">
-
-                        <input
-                            type="hidden"
-                            name="csrf_token"
-                            value="{{ csrf_token }}"
-                        >
-
-                        <input
-                            type="hidden"
-                            name="order_number"
-                            value="{{ order.order_number }}"
-                        >
-
-                        <label>
-                            Change Status:
-                        </label>
-
-                        <select name="status" class="status-select">
-
-                            {% for status in next_statuses %}
-
-                                <option value="{{ status }}">
-                                    {{ status_action_label(order, status) }}
-                                </option>
-
-                            {% endfor %}
-
-                        </select>
-
-                        <div class="cancel-reason-group" hidden>
-                            <label for="dash-cancel-{{ order.order_number }}">Cancellation Reason:</label>
-                            <input
-                                type="text"
-                                id="dash-cancel-{{ order.order_number }}"
-                                name="cancellation_reason"
-                                maxlength="500"
-                                placeholder="Reason for cancellation"
-                            >
+                            {% if order.status == "Cancelled" and (order.cancellation_reason or order.cancelled_at) %}
+                                <div class="order-cancel-note">
+                                    {% if order.cancellation_reason %}
+                                        <p class="order-address">Cancellation Reason: {{ order.cancellation_reason }}</p>
+                                    {% endif %}
+                                    {% if order.cancelled_at %}
+                                        <p>Cancelled At: {{ order.cancelled_at | local_datetime }}</p>
+                                    {% endif %}
+                                </div>
+                            {% endif %}
                         </div>
 
-                        <button type="submit">
-                            Update Status
-                        </button>
+                        <div class="order-items-col">
+                            <div class="order-items-box">
+                                {% for item in order.items %}
+                                    <div class="order-item-line">
+                                        <span>{{ item.product_name }} — {{ item.quantity_grams }} g</span>
+                                        <span>₹{{ item.line_total | money }}</span>
+                                    </div>
+                                {% endfor %}
+                                <div class="order-total-row">
+                                    <span>Total</span>
+                                    <strong>₹{{ order.total | money }}</strong>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
-                    </form>
+                    <div class="order-card-foot">
+                        {% set next_statuses = allowed_next_statuses(order) %}
+                        {% if next_statuses %}
+                            <form method="POST" action="/update-status" class="dashboard-status-form">
+                                <input
+                                    type="hidden"
+                                    name="csrf_token"
+                                    value="{{ csrf_token }}"
+                                >
+                                <input
+                                    type="hidden"
+                                    name="order_number"
+                                    value="{{ order.order_number }}"
+                                >
 
-                {% else %}
+                                <div class="status-control-field">
+                                    <label for="dash-status-{{ order.order_number }}">Change Status</label>
+                                    <select id="dash-status-{{ order.order_number }}" name="status" class="status-select">
+                                        {% for status in next_statuses %}
+                                            <option value="{{ status }}">
+                                                {{ status_action_label(order, status) }}
+                                            </option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
 
-                    <p>
-                        <strong>No further status changes.</strong>
-                    </p>
+                                <div class="cancel-reason-group" hidden>
+                                    <label for="dash-cancel-{{ order.order_number }}">Cancellation Reason</label>
+                                    <input
+                                        type="text"
+                                        id="dash-cancel-{{ order.order_number }}"
+                                        name="cancellation_reason"
+                                        maxlength="500"
+                                        placeholder="Reason for cancellation"
+                                    >
+                                </div>
 
-                {% endif %}
+                                <button type="submit" class="btn btn-primary">
+                                    Update Status
+                                </button>
+                            </form>
+                        {% else %}
+                            <span class="order-terminal-note">No further status changes.</span>
+                        {% endif %}
 
-                <p>
-                    Customer: {{ order.customer_name }}
-                </p>
-
-                <p>
-                    Phone: {{ order.customer.phone }}
-                </p>
-
-                {% for item in order.items %}
-
-                    <p>
-                        {{ item.product_name }}
-                        — {{ item.quantity_grams }} g
-                        — ₹{{ item.line_total | money }}
-                    </p>
-
-                {% endfor %}
-
-                <strong>
-                    Total: ₹{{ order.total | money }}
-                </strong>
-
-                <br><br>
-
-                <a href="/order/{{ order.order_number }}">View Order</a>
-
-            </div>
-
-            <hr>
-
-        {% endfor %}
-
+                        <a href="/order/{{ order.order_number }}" class="btn btn-secondary">
+                            <span>View Order</span>
+                            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                        </a>
+                    </div>
+                </div>
+            {% endfor %}
+        </div>
     {% else %}
-
-        <p>No orders today.</p>
-
+        <div class="empty-state-card">
+            <p>No orders today.</p>
+        </div>
     {% endif %}
 
     {{ render_pagination("dashboard", page, total_pages, total_orders, {"status": status_filter}) }}
+</section>
 
 {% endblock %}
 
 {% block scripts %}
 <script>
-
 function toggleSellers() {
-
     const extraSellers = document.querySelectorAll(".extra-seller");
     const button = document.getElementById("toggle-sellers");
+    if (!extraSellers.length || !button) return;
 
     const showing = extraSellers[0].style.display === "flex";
 
     extraSellers.forEach(function(seller) {
-
         seller.style.display = showing ? "none" : "flex";
-
     });
 
     button.textContent = showing ? "Show More" : "Show Less";
@@ -297,6 +323,5 @@ document.querySelectorAll(".dashboard-status-form").forEach(function(form) {
     });
     syncCancelReason();
 });
-
 </script>
 {% endblock %}

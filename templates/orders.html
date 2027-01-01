@@ -62,6 +62,9 @@
 
                 <h3>
                     Order #{{ order.order_number }}
+                    {% if order.source == 'phone' %}
+                        <span class="order-source-badge">Phone</span>
+                    {% endif %}
                 </h3>
 
                 <p>

@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Buddy{% endblock %}</title>
     <link
@@ -11,10 +12,12 @@
     {% block head_extra %}{% endblock %}
 </head>
 
-<body>
+<body class="{% block body_class %}{% endblock %}">
 
-    {% block navbar %}{% endblock %}
-    {% block content %}{% endblock %}
+    {% block shell %}
+        {% block navbar %}{% endblock %}
+        {% block content %}{% endblock %}
+    {% endblock %}
     {% block scripts %}{% endblock %}
 
 </body>

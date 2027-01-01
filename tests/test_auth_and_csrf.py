@@ -147,6 +147,7 @@ def test_staff_templates_include_a_csrf_protected_logout_form(app, client, login
         "order_details.html",
         "order_search.html",
         "orders.html",
+        "phone_order.html",
         "products.html",
         "product_form.html",
     ):
@@ -154,7 +155,7 @@ def test_staff_templates_include_a_csrf_protected_logout_form(app, client, login
         assert '{% extends "staff_base.html" %}' in source
 
     assert login().status_code == 302
-    for path in ("/dashboard", "/orders", "/current-orders", "/search-order", "/products", "/products/new"):
+    for path in ("/dashboard", "/orders", "/current-orders", "/phone-order", "/search-order", "/products", "/products/new"):
         response = client.get(path)
         assert response.status_code == 200
         assert b'action="/logout"' in response.data

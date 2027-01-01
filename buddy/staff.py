@@ -2,6 +2,8 @@
 
 from datetime import date
 from decimal import Decimal
+import re
+import secrets
 from urllib.parse import urlsplit
 
 from flask import (
@@ -13,10 +15,11 @@ from flask import (
     redirect,
     render_template,
     request,
+    session,
     url_for,
 )
 from sqlalchemy import func
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from database import (
     ORDERS_PER_PAGE,
@@ -25,9 +28,11 @@ from database import (
     get_all_products_for_shop,
     get_current_orders_page_for_shop,
     get_customer_orders_page,
+    get_order_by_checkout_key,
     get_order_by_number,
     get_orders_page_for_shop,
     get_product_by_id_for_shop_any_status,
+    get_products_by_shop,
     get_today_average_order_value_for_shop,
     get_today_items_sold_for_shop,
     get_today_order_count_for_shop,
@@ -36,6 +41,15 @@ from database import (
     utc_now,
 )
 from provisioning import ProvisioningError, validate_product_details
+from buddy.cart import MAX_CART_QUANTITY_GRAMS
+from buddy.checkout import (
+    CHECKOUT_KEY_MAX_LENGTH,
+    create_persisted_shop_order,
+    execute_shop_order_transaction,
+    is_checkout_key_integrity_error,
+    price_shop_product_items,
+    validate_order_customer_and_fulfillment,
+)
 from buddy.media import (
     PhotoValidationError,
     delete_product_photo,
@@ -65,6 +79,83 @@ from buddy.statuses import (
 
 
 MAX_CANCELLATION_REASON_LENGTH = 500
+PHONE_ORDER_KEYS_SESSION_KEY = "phone_order_keys"
+MAX_SESSION_PHONE_KEYS = 20
+
+
+def _issue_phone_checkout_key():
+    key = secrets.token_urlsafe(32)
+    keys = session.get(PHONE_ORDER_KEYS_SESSION_KEY)
+    if not isinstance(keys, list):
+        keys = []
+    keys = [k for k in keys if isinstance(k, str)][-(MAX_SESSION_PHONE_KEYS - 1):] + [key]
+    session[PHONE_ORDER_KEYS_SESSION_KEY] = keys
+    return key
+
+
+def _is_issued_phone_checkout_key(checkout_key):
+    if (
+        not isinstance(checkout_key, str)
+        or not 0 < len(checkout_key) <= CHECKOUT_KEY_MAX_LENGTH
+    ):
+        return False
+    keys = session.get(PHONE_ORDER_KEYS_SESSION_KEY)
+    return isinstance(keys, list) and any(
+        isinstance(k, str) and secrets.compare_digest(k, checkout_key)
+        for k in keys
+    )
+
+
+def _phone_order_products(shop_id):
+    return sorted(
+        get_products_by_shop(shop_id),
+        key=lambda product: (
+            (product.category or "").lower(),
+            (product.name or "").lower(),
+            product.id,
+        ),
+    )
+
+
+def _parse_phone_order_quantities(form):
+    item_quantities = []
+    raw_quantities = {}
+    error_message = None
+
+    for key in form:
+        if not key.startswith("qty_"):
+            continue
+        raw_pid = key[4:]
+        if not re.fullmatch(r"[1-9][0-9]*", raw_pid) or len(raw_pid) > 10:
+            return None, {}, "Invalid product selection."
+        values = form.getlist(key)
+        if len(values) != 1:
+            return None, {}, "Invalid product quantity submission."
+        pid = int(raw_pid)
+        raw_qty = values[0].strip()
+        raw_quantities[pid] = raw_qty
+        if raw_qty in {"", "0"}:
+            continue
+        if (
+            not re.fullmatch(r"[1-9][0-9]*", raw_qty)
+            or len(raw_qty) > len(str(MAX_CART_QUANTITY_GRAMS))
+            or int(raw_qty) > MAX_CART_QUANTITY_GRAMS
+        ):
+            error_message = error_message or (
+                f"Quantities must be whole grams between 1 and {MAX_CART_QUANTITY_GRAMS}."
+            )
+            continue
+        item_quantities.append((pid, int(raw_qty)))
+
+    if error_message is not None:
+        return None, raw_quantities, error_message
+    if not item_quantities:
+        return (
+            None,
+            raw_quantities,
+            "Please enter a quantity in grams for at least one in-stock product.",
+        )
+    return item_quantities, raw_quantities, None
 
 
 def _parse_page_arg(raw_page):
@@ -105,6 +196,7 @@ def serialize_current_order(order):
         "order_number": order.order_number,
         "status": order.status,
         "status_label": format_order_status(order),
+        "source": order.source,
         "customer_name": order.customer_name,
         "created_at_display": format_local_datetime(order.created_at),
         "fulfillment_type": order.fulfillment_type,
@@ -437,6 +529,181 @@ def register_staff_routes(app):
         )
         response.headers["Cache-Control"] = "no-store, private"
         return response
+
+    @app.route("/phone-order", methods=["GET"])
+    @login_required
+    def new_phone_order_page():
+        products = _phone_order_products(g.current_user.shop_id)
+        return render_template(
+            "phone_order.html",
+            products=products,
+            checkout_key=_issue_phone_checkout_key(),
+            form_values={},
+            quantities={},
+            form_error=None,
+            request_id=None,
+        )
+
+    @app.route("/phone-order", methods=["POST"])
+    @login_required
+    @csrf_protect
+    def create_phone_order_submit():
+        shop_id = g.current_user.shop_id
+        checkout_key = request.form.get("checkout_key", "")
+        if not _is_issued_phone_checkout_key(checkout_key):
+            return render_error_page(
+                400,
+                "Invalid Phone Order",
+                "This phone order form is invalid or expired. Please start a new phone order.",
+                action_url=url_for("new_phone_order_page"),
+                action_label="New Phone Order",
+            )
+
+        products = _phone_order_products(shop_id)
+        form_values = {
+            "name": request.form.get("name", ""),
+            "phone": request.form.get("phone", ""),
+            "fulfillment_type": request.form.get("fulfillment_type", ""),
+            "delivery_address": request.form.get("delivery_address", ""),
+        }
+
+        item_quantities, raw_quantities, qty_error = _parse_phone_order_quantities(
+            request.form
+        )
+        customer_details, customer_error = validate_order_customer_and_fulfillment(
+            request.form
+        )
+
+        # If this checkout_key already succeeded, return the created order rather
+        # than failing or creating a duplicate on a double tap.
+        existing_order = get_order_by_checkout_key(shop_id, checkout_key)
+        if existing_order is not None:
+            if existing_order.source != "phone":
+                return render_error_page(
+                    400,
+                    "Invalid Phone Order",
+                    "This phone order key is invalid.",
+                    action_url=url_for("new_phone_order_page"),
+                    action_label="New Phone Order",
+                )
+            flash(f"Phone order #{existing_order.order_number} created.")
+            return redirect(url_for("order_details", order_number=existing_order.order_number))
+
+        validation_error = customer_error or qty_error
+        if validation_error is not None:
+            return (
+                render_template(
+                    "phone_order.html",
+                    products=products,
+                    checkout_key=checkout_key,
+                    form_values=form_values,
+                    quantities=raw_quantities,
+                    form_error=validation_error,
+                    request_id=None,
+                ),
+                400,
+            )
+
+        order = None
+        created_new = False
+        invalid_existing_source = False
+        item_validation_error = None
+
+        def _run_phone_order():
+            nonlocal order, created_new, invalid_existing_source, item_validation_error
+
+            existing = get_order_by_checkout_key(shop_id, checkout_key)
+            if existing is not None:
+                if existing.source != "phone":
+                    invalid_existing_source = True
+                    return
+                order = existing
+                created_new = False
+                return
+
+            priced_items, item_error = price_shop_product_items(
+                shop_id,
+                item_quantities,
+                invalid_error=f"Quantities must be whole grams between 1 and {MAX_CART_QUANTITY_GRAMS}.",
+                unavailable_error="One or more selected products are unavailable for this shop.",
+            )
+            if item_error is not None:
+                item_validation_error = item_error
+                return
+
+            order = create_persisted_shop_order(
+                shop_id,
+                checkout_key=checkout_key,
+                customer_details=customer_details,
+                priced_items=priced_items,
+                status="Confirmed",
+                source="phone",
+            )
+            created_new = True
+
+        try:
+            execute_shop_order_transaction(shop_id, _run_phone_order)
+        except IntegrityError as error:
+            db.session.rollback()
+            if is_checkout_key_integrity_error(error):
+                recovered = get_order_by_checkout_key(shop_id, checkout_key)
+                if recovered is not None and recovered.source == "phone":
+                    flash(f"Phone order #{recovered.order_number} created.")
+                    return redirect(url_for("order_details", order_number=recovered.order_number))
+            log_caught_exception("create_phone_order_integrity_error", error)
+            return (
+                render_template(
+                    "phone_order.html",
+                    products=products,
+                    checkout_key=checkout_key,
+                    form_values=form_values,
+                    quantities=raw_quantities,
+                    form_error="Could not place phone order. Please try again.",
+                    request_id=getattr(g, "request_id", None),
+                ),
+                500,
+            )
+        except SQLAlchemyError as error:
+            db.session.rollback()
+            log_caught_exception("create_phone_order_db_error", error)
+            return (
+                render_template(
+                    "phone_order.html",
+                    products=products,
+                    checkout_key=checkout_key,
+                    form_values=form_values,
+                    quantities=raw_quantities,
+                    form_error="Could not place phone order. Please try again.",
+                    request_id=getattr(g, "request_id", None),
+                ),
+                500,
+            )
+
+        if invalid_existing_source:
+            return render_error_page(
+                400,
+                "Invalid Phone Order",
+                "This phone order key is invalid.",
+                action_url=url_for("new_phone_order_page"),
+                action_label="New Phone Order",
+            )
+
+        if item_validation_error is not None:
+            return (
+                render_template(
+                    "phone_order.html",
+                    products=products,
+                    checkout_key=checkout_key,
+                    form_values=form_values,
+                    quantities=raw_quantities,
+                    form_error=item_validation_error,
+                    request_id=None,
+                ),
+                400,
+            )
+
+        flash(f"Phone order #{order.order_number} created.")
+        return redirect(url_for("order_details", order_number=order.order_number))
 
     @app.route("/products")
     @owner_required

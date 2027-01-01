@@ -68,7 +68,7 @@ def test_every_template_and_rendered_page_has_mobile_viewport(
 
     staff, staff_csrf = login_staff(app)
     for path in (
-        "/login", "/dashboard", "/orders", "/current-orders",
+        "/login", "/dashboard", "/orders", "/current-orders", "/phone-order",
         "/search-order", "/order/1", "/products", "/products/new",
         f"/products/{product_id}/edit",
     ):

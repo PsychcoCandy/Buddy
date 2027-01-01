@@ -1,0 +1,241 @@
+{% extends "staff_base.html" %}
+
+{% block title %}Buddy - New Phone Order{% endblock %}
+
+{% block content %}
+
+    <h1>{{ current_shop.name if current_shop else "Buddy" }}</h1>
+    <h2>New Phone Order</h2>
+
+    {% if form_error %}
+        <div class="notice-banner" role="alert">
+            <p>{{ form_error }}</p>
+            {% if request_id %}
+                <p class="error-request-id">Request ID: <code>{{ request_id }}</code></p>
+            {% endif %}
+        </div>
+    {% endif %}
+
+    <div class="checkout-card phone-order-card">
+        <form
+            method="POST"
+            action="{{ url_for('create_phone_order_submit') }}"
+            class="phone-order-form"
+            id="phone-order-form"
+        >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="checkout_key" value="{{ checkout_key }}">
+
+            <h3>Customer Details</h3>
+
+            <label for="name">Customer Name</label>
+            <input
+                type="text"
+                id="name"
+                name="name"
+                maxlength="100"
+                autocomplete="name"
+                value="{{ form_values.get('name', '') if form_values else '' }}"
+                required
+            >
+
+            <label for="phone">Phone Number</label>
+            <input
+                type="tel"
+                id="phone"
+                name="phone"
+                inputmode="tel"
+                maxlength="20"
+                autocomplete="tel"
+                value="{{ form_values.get('phone', '') if form_values else '' }}"
+                required
+            >
+
+            <fieldset class="fulfillment-fieldset">
+                <legend>Order Type</legend>
+
+                <label class="radio-option" for="fulfillment_delivery">
+                    <input
+                        type="radio"
+                        id="fulfillment_delivery"
+                        name="fulfillment_type"
+                        value="delivery"
+                        {% if form_values and form_values.get('fulfillment_type') == 'delivery' %}checked{% endif %}
+                        required
+                    >
+                    Delivery
+                </label>
+
+                <label class="radio-option" for="fulfillment_pickup">
+                    <input
+                        type="radio"
+                        id="fulfillment_pickup"
+                        name="fulfillment_type"
+                        value="pickup"
+                        {% if form_values and form_values.get('fulfillment_type') == 'pickup' %}checked{% endif %}
+                        required
+                    >
+                    Pickup
+                </label>
+            </fieldset>
+
+            <div id="delivery-address-group">
+                <label for="delivery_address">
+                    Delivery Address (required for delivery, max 500 characters)
+                </label>
+                <textarea
+                    id="delivery_address"
+                    name="delivery_address"
+                    maxlength="500"
+                    rows="3"
+                >{{ form_values.get('delivery_address', '') if form_values else '' }}</textarea>
+            </div>
+
+            <h3>Products (grams)</h3>
+
+            {% if products %}
+                <div class="phone-order-product-list" id="phone-order-products">
+                    {% for product in products %}
+                        <div
+                            class="phone-order-product-row"
+                            data-product-id="{{ product.id }}"
+                            data-price="{{ product.price | money }}"
+                        >
+                            <div class="phone-order-product-info">
+                                <strong>{{ product.name }}</strong>
+                                <span class="phone-order-product-meta">
+                                    {{ product.category }} · ₹{{ product.price | money }}/kg
+                                </span>
+                            </div>
+
+                            <div class="phone-order-qty-controls">
+                                <label for="qty_{{ product.id }}">Quantity (g)</label>
+                                <input
+                                    type="number"
+                                    id="qty_{{ product.id }}"
+                                    name="qty_{{ product.id }}"
+                                    class="phone-order-qty-input"
+                                    inputmode="numeric"
+                                    min="0"
+                                    max="100000"
+                                    step="1"
+                                    placeholder="0"
+                                    value="{{ quantities.get(product.id, '') if quantities else '' }}"
+                                >
+                                <div class="qty-presets" aria-label="Quick grams for {{ product.name }}">
+                                    <button type="button" class="qty-preset-btn" data-qty="250">250g</button>
+                                    <button type="button" class="qty-preset-btn" data-qty="500">500g</button>
+                                    <button type="button" class="qty-preset-btn" data-qty="1000">1kg</button>
+                                    <button type="button" class="qty-preset-btn qty-clear-btn" data-qty="0">Clear</button>
+                                </div>
+                            </div>
+
+                            <div class="phone-order-line-total" id="line-total-{{ product.id }}">₹0.00</div>
+                        </div>
+                    {% endfor %}
+                </div>
+
+                <div class="phone-order-summary" aria-live="polite">
+                    <span>Running Total</span>
+                    <strong id="phone-order-total">₹0.00</strong>
+                </div>
+
+                <button type="submit" id="phone-order-submit" class="phone-order-submit-btn">
+                    Place Confirmed Phone Order
+                </button>
+            {% else %}
+                <p>No in-stock products available for this shop.</p>
+            {% endif %}
+        </form>
+    </div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('phone-order-form');
+    if (!form) return;
+
+    const deliveryRadio = document.getElementById('fulfillment_delivery');
+    const pickupRadio = document.getElementById('fulfillment_pickup');
+    const addressGroup = document.getElementById('delivery-address-group');
+    const addressInput = document.getElementById('delivery_address');
+    const totalEl = document.getElementById('phone-order-total');
+    const submitBtn = document.getElementById('phone-order-submit');
+    const rows = Array.from(document.querySelectorAll('.phone-order-product-row'));
+
+    const syncAddressVisibility = () => {
+        const isDelivery = deliveryRadio.checked;
+        addressGroup.hidden = !isDelivery;
+        addressInput.required = isDelivery;
+    };
+
+    const toPaise = (priceText) => {
+        const parts = String(priceText || '0').trim().split('.');
+        const rupees = parseInt(parts[0] || '0', 10) || 0;
+        const paise = parseInt(((parts[1] || '') + '00').slice(0, 2), 10) || 0;
+        return rupees * 100 + paise;
+    };
+
+    const formatMoney = (paise) => `₹${(paise / 100).toFixed(2)}`;
+
+    const parseGrams = (raw) => {
+        const trimmed = String(raw || '').trim();
+        if (!/^[0-9]+$/.test(trimmed)) return 0;
+        const val = parseInt(trimmed, 10);
+        return val > 0 ? Math.min(val, 100000) : 0;
+    };
+
+    const updateRunningTotal = () => {
+        if (!totalEl) return;
+        let totalPaise = 0;
+        rows.forEach((row) => {
+            const productId = row.dataset.productId;
+            const unitPaise = toPaise(row.dataset.price);
+            const input = row.querySelector('.phone-order-qty-input');
+            const lineEl = document.getElementById(`line-total-${productId}`);
+            const grams = parseGrams(input ? input.value : '');
+            const linePaise = grams > 0 ? Math.floor((unitPaise * grams + 500) / 1000) : 0;
+            if (lineEl) {
+                lineEl.textContent = formatMoney(linePaise);
+            }
+            totalPaise += linePaise;
+        });
+        totalEl.textContent = formatMoney(totalPaise);
+    };
+
+    rows.forEach((row) => {
+        const input = row.querySelector('.phone-order-qty-input');
+        if (input) {
+            input.addEventListener('input', updateRunningTotal);
+            input.addEventListener('change', updateRunningTotal);
+        }
+        row.querySelectorAll('.qty-preset-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                if (!input) return;
+                const qty = btn.dataset.qty || '0';
+                input.value = qty === '0' ? '' : qty;
+                updateRunningTotal();
+            });
+        });
+    });
+
+    deliveryRadio.addEventListener('change', syncAddressVisibility);
+    pickupRadio.addEventListener('change', syncAddressVisibility);
+    syncAddressVisibility();
+    updateRunningTotal();
+
+    if (submitBtn) {
+        form.addEventListener('submit', () => {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Placing Order...';
+        });
+        window.addEventListener('pageshow', () => {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Place Confirmed Phone Order';
+        });
+    }
+})();
+</script>
+{% endblock %}
